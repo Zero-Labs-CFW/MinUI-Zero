@@ -883,6 +883,7 @@ SDL_Surface* PLAT_initVideo(void) {
 	// Model detect: muOS resolves the board (rg35xx-plus vs rg35xx-h vs cube/34xx variants)
 	// into this device var. Logged now, consumed later: the H adds HDMI + analog sticks, and
 	// the boot-image milestone reads the DT instead. Guest-mode = trust the host answer.
+	int cube_fb_control = 0;
 	{
 		char model[64] = "unknown";
 		FILE* f = fopen("/opt/muos/device/config/board/name", "r");
@@ -894,11 +895,25 @@ SDL_Surface* PLAT_initVideo(void) {
 			fclose(f);
 		}
 		LOG_info("model: %s\n", model);
+		if (!strcmp(model, "rgcubexx-h")) {
+			char chosen[32] = "";
+			f = fopen("/opt/minui-zero/boards/chosen", "r");
+			if (f) { if (!fgets(chosen, sizeof(chosen), f)) chosen[0] = 0; fclose(f); }
+			chosen[strcspn(chosen, "\r\n")] = 0;
+			cube_fb_control = !strcmp(chosen, model) && vid.vinfo.xres == 720 &&
+				vid.vinfo.yres == 720 && vid.vinfo.xres_virtual == 720 &&
+				vid.vinfo.yres_virtual == 1440 && vid.vinfo.xoffset == 0 &&
+				(vid.vinfo.yoffset == 0 || vid.vinfo.yoffset == 720) &&
+				vid.vinfo.bits_per_pixel == 32 && vid.finfo.line_length == 2880 &&
+				vid.finfo.smem_len >= 2880u * 1440u;
+			LOG_info("cubexx-test-2: fbdev control %s (chosen=%s smem=%u)\n",
+				cube_fb_control ? "active" : "ineligible", chosen, vid.finfo.smem_len);
+		}
 	}
 
 	vid.dispfd = vid.ionfd = -1;
 	vid.use_disp = 0;
-	if (!getenv("ZERO_H700_FB")) {
+	if (!cube_fb_control && !getenv("ZERO_H700_FB")) {
 		if (disp_open() == 0) {
 			disp_shape_rect(0, 0, vid.width, vid.height);
 			vid.use_disp = 1;
