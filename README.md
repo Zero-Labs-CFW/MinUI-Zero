@@ -63,7 +63,8 @@ We don't build or tune these cores ourselves, but Zero's governor still runs the
 |---|---|---|
 | TrimUI Brick / Brick Pro / Smart Pro | `MinUI-Zero-trimui-*.zip` | copy onto the card |
 | Miyoo Mini / Plus / Flip | `MinUI-Zero-miyoo-*.zip` | copy onto the card |
-| Anbernic RG35XX Plus / 2024 / H / Pro / SP, RG40XX H / V, RG34XX / SP, RG SP, RG CubeXX, RG28XX | `MinUI-Zero-anbernic-h700-*.img.xz` to install, `MinUI-Zero-anbernic-h700-*-update.zip` to update | flash the card once, then copy onto the card |
+| Anbernic RG35XX Plus / 2024 / H (tested) | `MinUI-Zero-anbernic-h700-*.img.xz` to install, `MinUI-Zero-anbernic-h700-*-update.zip` to update | flash the card once, then copy onto the card |
+| Anbernic RG35XX Pro / SP, RG40XX H / V, RG34XX / SP, RG SP, RG CubeXX, RG28XX (**untested**) | same image as above | same as above; may have issues, please file a [device report](https://github.com/Zero-Labs-CFW/MinUI-Zero/issues/new?template=device-report.yml) |
 
 **Install with [RetroSD](https://mode16.com/retrosd/) (Mac only):** flash or set up a card for any of these devices in a few clicks, and it checks the download first.
 
@@ -145,7 +146,7 @@ Tools > Device Sync copies saves between two handhelds over a hotspot one of the
 ## Devices
 
 * **TrimUI (Brick, Brick Pro, Smart Pro)**: the primary platform, where Zero is tuned and measured, on its own kernel with stock as the fallback.
-* **Anbernic H700 boards**: Zero *is* the OS, so it boots straight to the launcher and idles with nothing else running. Newer and less proven: six of fifteen systems are launch-tested. The RG35XX Plus and H are verified on hardware; every other board is untested. Deep sleep is on for the Plus and H only, and the RG40XX H/V sticks and lights don't work yet.
+* **Anbernic H700 boards**: Zero *is* the OS, so it boots straight to the launcher and idles with nothing else running. Newer and less proven: six of fifteen systems are launch-tested. The RG35XX Plus and H are verified on hardware; every other board is untested and may have issues (the RG CubeXX has a known screen flicker). Deep sleep is on for the Plus and H only, and the RG40XX H/V sticks and lights don't work yet.
 * **Miyoo Mini family**: same launcher and governor, cores rebuilt for ARMv7. The Plus is verified; the Mini and Flip are untested on hardware. The tuning gains don't transfer here (the CPU is a small share of this SoC's power), and deep sleep is impossible (the vendor kernel has no suspend).
 
 Running Zero on an untested model? A [device report](https://github.com/Zero-Labs-CFW/MinUI-Zero/issues/new?template=device-report.yml) helps, good or bad. Bugs and questions go in [Issues](https://github.com/Zero-Labs-CFW/MinUI-Zero/issues) too. Pull requests aren't accepted; open an issue instead.
