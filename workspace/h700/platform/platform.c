@@ -1173,6 +1173,17 @@ static void first_frame_mark(void) {
 		close(fd);
 	}
 	h700_write_display_receipt("/run/zero-display-frame", boot_id, raw_ns);
+	if (getenv("ZERO_H700_REPORT_FRAME")) {
+		int report = open("/run/zero-present-first", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+		if (report >= 0) {
+			dprintf(report, "present=%s\nreason=%s\nfb_visible=%ux%u\nfb_virtual=%ux%u\nfb_bpp=%u\nfb_stride=%u\nfb_smem_len=%u\n",
+				vid.use_disp ? "de" : "fbdev", vid.use_disp ? "disp_open succeeded" :
+				getenv("ZERO_H700_FB") ? "ZERO_H700_FB set" : "disp_open failed",
+				vid.vinfo.xres, vid.vinfo.yres, vid.vinfo.xres_virtual, vid.vinfo.yres_virtual,
+				vid.vinfo.bits_per_pixel, vid.finfo.line_length, vid.finfo.smem_len);
+			close(report);
+		}
+	}
 	if (access("/run/zero-menu-frame", F_OK) == 0) return;	// once per boot: a relaunch, a game or a Tool is not news
 	char up[32] = {0}, line[48];
 	fd = open("/proc/uptime", O_RDONLY);

@@ -251,6 +251,7 @@ def main():
         # what the device scripts read: the board table, its reader, and the shared launch-loop log helpers
         for src, dst in (('workspace/h700/boards.txt', '.system/h700/boards.txt'),
                          ('skeleton/SYSTEM/h700/bin/board', '.system/h700/bin/board'),
+                         ('skeleton/SYSTEM/h700/bin/device-report', '.system/h700/bin/device-report'),
                          ('skeleton/SYSTEM/res/zero-log.sh', '.system/res/zero-log.sh'),
                          ('skeleton/SYSTEM/h700/bin/suspend', '.system/h700/bin/suspend'),
                          ('tools/h700-strip/minui-frontend.sh', '.system/h700/bin/minui-frontend.sh')):

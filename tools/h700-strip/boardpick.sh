@@ -241,7 +241,9 @@ set --
 n=0; sel=0
 for b in $(sh "$BOARD" ids); do
 	[ "$b" = "$cur" ] && sel=$n
-	set -- "$@" "$b" "$(label "$b")"
+	name=$(label "$b")
+	case "$b" in rg35xx-plus|rg35xx-h) ;; *) name="$name (untested)";; esac
+	set -- "$@" "$b" "$name"
 	n=$((n + 1))
 done
 log "screen type $i: $(type_line "$i")"

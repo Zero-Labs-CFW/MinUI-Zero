@@ -301,6 +301,10 @@ echo "rfkill: $(for _r in /sys/class/rfkill/rfkill*; do printf '%s=%s ' "$(cat "
 # SSH: dropbear (we ship dropbearmulti; muOS's openssh is stripped), started once below.
 WIFI_TXT=/mnt/mmc/wifi.txt
 
+# Only the first completed frontend frame after the picker is reportable.
+export ZERO_H700_REPORT_FRAME=1
+( sleep 3; sh "$SYSTEM_PATH/bin/device-report" ) </dev/null >/dev/null 2>&1 &
+
 # A board with no radio (bin/board radio: the RG28XX's device config) skips the bring-up and its monitor, which
 # would otherwise re-run a connect that can never work every 90 s for as long as the device is on.
 ( # quiet window (boot speed, 2026-11-05): on a menu-first boot the driver load (2.7 MB from the card) waits until the
