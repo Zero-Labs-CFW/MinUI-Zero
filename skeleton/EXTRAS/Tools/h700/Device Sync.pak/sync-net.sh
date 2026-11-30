@@ -444,6 +444,16 @@ restore_wifi() { # bring STA_IF back onto the saved home network
 		else "$WPA_CLI" -i "$STA_IF" status 2>/dev/null | grep -q 'wpa_state=COMPLETED' && break; fi
 		sleep 1; i=$((i+1))
 	done
+	# Settings > WiFi Off while this ran in the background (the menu is back during the poll): leave the radio off.
+	# Settings cannot kill this script, or muos_resume below never thaws the muOS monitor (Fable review).
+	if [ -n "${SDCARD_PATH:-}" ] && [ -f "$SDCARD_PATH/wifi.txt.off" ] && [ ! -f "$SDCARD_PATH/wifi.txt" ]; then
+		kill_named wpa_supplicant
+		ifconfig "$STA_IF" down 2>/dev/null
+		command -v rfkill >/dev/null 2>&1 && rfkill block wifi 2>/dev/null
+		[ -x /customer/app/axp_test ] && /customer/app/axp_test wifioff >/dev/null 2>&1
+		rm -f "$MUOS_KA"; muos_resume
+		return 0
+	fi
 	# muOS keeps the lease with dhcpcd (below), so a one-shot lease is enough there. Elsewhere start ONE long-lived
 	# client, as boot does: one-shots left nothing to renew the home lease after a sync (WiFi audit, 2026-11-30).
 	# It returns once leased (or backgrounds after its tries) and keeps renewing.
