@@ -10,6 +10,9 @@ SYS="${SYSTEM_PATH:?}"
 LOGS="${LOGS_PATH:?}"
 
 [ -f "$SD/wifi.txt" ] || exit 0
+# no AXP PMIC = the base Mini, which has no radio: a bring-up there loaded a driver for nothing and left Settings saying
+# "connecting" forever (WiFi audit, 2026-11-30)
+[ -x /customer/app/axp_test ] || exit 0
 _w=$(tr -d '\r' < "$SD/wifi.txt" | sed "1s/^$(printf '\357\273\277')//;/^#/d;/^[[:space:]]*\$/d" | head -1)
 _ssid=${_w%%:*}; _psk=${_w#*:}
 [ -n "$_ssid" ] && [ "$_ssid" != "$_w" ] || exit 0
@@ -22,8 +25,17 @@ if [ -f "$WL" ] && [ "$(wc -l < "$WL")" -gt 400 ]; then
 fi
 {
 echo "== wifi.txt bring-up $(date 2>/dev/null)"
-# stock config: wpa_supplicant.conf lives in the console's internal /appconfigs
-printf 'ctrl_interface=/var/run/wpa_supplicant\nupdate_config=1\nnetwork={\n\tssid="%s"\n\tpsk="%s"\n}\n' "$_ssid" "$_psk" > /appconfigs/wpa_supplicant.conf
+# Our config lives in /tmp: writing the stock /appconfigs one rewrote internal flash on every WiFi boot and replaced the
+# network stock or Onion had saved (WiFi audit, 2026-11-30). Device Sync relaunches from the running -c path.
+# An empty password is an open network; 64 hex digits are a raw key, written unquoted.
+CONF=/tmp/wpa_supplicant.conf
+case "$_psk" in
+	"") _key='key_mgmt=NONE' ;;
+	????????????????????????????????????????????????????????????????)
+		case "$_psk" in *[!0-9a-fA-F]*) _key="psk=\"$_psk\"" ;; *) _key="psk=$_psk" ;; esac ;;
+	*) _key="psk=\"$_psk\"" ;;
+esac
+printf 'ctrl_interface=/var/run/wpa_supplicant\nupdate_config=1\nnetwork={\n\tssid="%s"\n\t%s\n}\n' "$_ssid" "$_key" > "$CONF"
 # driver module: card ship first (if we ever bundle one), then stock candidates
 if ! grep -q 8188fu /proc/modules 2>/dev/null; then
 	for KO in "$SYS/lib/modules/8188fu.ko" /config/wifi/8188fu.ko /customer/wifi/8188fu.ko /lib/modules/8188fu.ko; do
@@ -38,11 +50,17 @@ fi
 command -v rfkill >/dev/null 2>&1 && rfkill unblock wifi 2>/dev/null
 # power + interface + supplicant, straight from the old pak's trace
 ifconfig lo up 2>/dev/null
-/customer/app/axp_test wifion
-sleep 2
+# wifion only while wlan0 is absent (tools/device-probe.sh: never on a live radio), then wait for the USB radio to
+# enumerate: a flat 2 s could start the supplicant on no interface after Settings Off then On (WiFi audit, 2026-11-30)
+if [ ! -e /sys/class/net/wlan0 ]; then
+	/customer/app/axp_test wifion
+	i=0; while [ ! -e /sys/class/net/wlan0 ] && [ $i -lt 15 ]; do sleep 1; i=$((i + 1)); done
+	[ -e /sys/class/net/wlan0 ] || echo "wlan0 did not appear 15 s after wifion"
+fi
 ifconfig wlan0 up
-killall wpa_supplicant 2>/dev/null; killall udhcpc 2>/dev/null
-/customer/app/wpa_supplicant -B -D nl80211 -iwlan0 -c /appconfigs/wpa_supplicant.conf
+# by pid: busybox killall skips applets, so a second udhcpc started beside the first (WiFi audit, 2026-11-30)
+for p in $(pidof wpa_supplicant udhcpc 2>/dev/null); do kill "$p" 2>/dev/null; done
+/customer/app/wpa_supplicant -B -D nl80211 -iwlan0 -c "$CONF"
 # -s: this rootfs has no default udhcpc script, so without ours the lease is never applied (issue #9)
 udhcpc -i wlan0 -t 8 -T 3 -b -s "$SYS/bin/udhcpc.script" 2>/dev/null &
 command -v iw >/dev/null 2>&1 && iw dev wlan0 set power_save off 2>/dev/null

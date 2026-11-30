@@ -6,7 +6,8 @@
 # working SSH came from in the first place: Dan's old card carried a community pak wrapping Onion's
 # dropbear (its log printed "Dropbear server v2022.83", and Onion's binary is 2022.83-MM). Onion
 # exposes SSH as a TOGGLE (Apps > Tweaks > Network > SSH), starts `dropbear -R -B`, requires wifi,
-# and kills the daemon when wifi drops. We match that shape. The one thing we add is an on-screen
+# and kills the daemon when wifi drops. We match the toggle-needs-wifi shape, not the kill: nothing here stops
+# dropbear when WiFi goes off (a dev-only daemon, harmless without a network). The one thing we add is an on-screen
 # result, because the boot-time block we shipped in v1.7.5 failed silently and cost an evening.
 #
 # WHY A MENU ENTRY AT ALL, when MinUI.pak/launch.sh already starts sshd on a devmode card: that
@@ -114,7 +115,7 @@ if [ -z "$IP" ]; then
 	confirm.elf --ok "No Network" "WiFi is not connected, so there
 is nothing to listen on.
 
-Turn WiFi on in Tools, reboot,
+Turn WiFi on in Settings,
 then run SSH again." "" "OKAY" ""
 	exit 0
 fi
@@ -124,16 +125,14 @@ echo "== ssh pak $(date 2>/dev/null)" >> "$LOG"
 # because the real /home/root is read-only. Nothing to install here.
 
 # A card host key so the device identity is stable across updates. Generate with whichever binary we
-# have; the Onion build compiles in an SD path but accepts -r too.
-if [ ! -f "$HK" ]; then
-	if   [ -x "$ONION" ]; then "$ONION" -R >/dev/null 2>&1; "$BIN" dropbearkey -t ed25519 -f "$HK" >>"$LOG" 2>&1
-	elif [ -x "$BIN" ];   then "$BIN" dropbearkey -t ed25519 -f "$HK" >>"$LOG" 2>&1
-	fi
+# have.
+if [ ! -f "$HK" ] && [ -x "$BIN" ]; then
+	"$BIN" dropbearkey -t ed25519 -f "$HK" >>"$LOG" 2>&1
 fi
 
-# 1) our shipped stock binary. -B (root has a password, so blank login is off; key auth is the way
-#    in — see setup_authkeys), -r the card host key, -p 22. Detached via spawn().
-[ -x "$BIN" ] && ! listening && spawn "$BIN" dropbear -B -r "$HK" -p 22
+# 1) our shipped binary. -s: key-only, as the boot block runs it (-B allowed BLANK-password root logins, 2026-09-24;
+#    this pak kept it until the WiFi audit, 2026-11-30), -r the card host key, -p 22. Detached via spawn().
+[ -x "$BIN" ] && ! listening && spawn "$BIN" dropbear -s -r "$HK" -p 22
 
 # 2) the console's own, at the paths stock firmwares use.
 if ! listening; then

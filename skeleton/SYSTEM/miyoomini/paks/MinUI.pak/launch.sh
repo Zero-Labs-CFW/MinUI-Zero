@@ -167,6 +167,11 @@ devmode && zero_boot_receipt
 # when wifi.txt is absent or malformed.
 if [ -f "$SDCARD_PATH/wifi.txt" ]; then
 	sh "$SYSTEM_PATH/bin/wifi-up.sh" &
+elif [ "$IS_PLUS" = true ] && [ "$IS_FLIP" != true ]; then
+	# WiFi off or never set up: cut the radio rail, as Settings > WiFi Off does. TrimUI rfkill-blocks at boot and h700
+	# never loads the driver; this boot did nothing (WiFi audit, 2026-11-30). Whether stock leaves the rail on is
+	# unmeasured, so this may be a no-op. Plus only: the Flip has axp_test too and its radio is unchecked.
+	/customer/app/axp_test wifioff >/dev/null 2>&1 &
 fi
 
 # DEV-ONLY SSH (Dan, 2026-09-07). Gated on devmode.txt at the card root, exactly like the boot
