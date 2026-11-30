@@ -63,17 +63,28 @@ wifi_off() {
 	# Anbernic: muOS's connect also starts keepalive.sh (it reconnects on a failed ping) and dhcpcd, as
 	# bin/suspend notes; both outlived Off (WiFi audit, 2026-11-30). keepalive first, so it cannot reconnect.
 	# A script, so match its command line. Nothing matches elsewhere.
+	# A bring-up still running (boot, a game exit, a quick On then Off) checked the toggle before this and would start
+	# the radio again behind Off, so stop those first too (WiFi audit, 2026-11-30). TrimUI's delayed post-game restore
+	# waits on /tmp/wifi-restore-pending.
+	rm -f /tmp/wifi-restore-pending
 	for c in /proc/[0-9]*/cmdline; do
-		case "$(tr '\0' ' ' < "$c" 2>/dev/null)" in *keepalive.sh*) p=${c#/proc/}; kill "${p%/cmdline}" 2>/dev/null ;; esac
+		case "$(tr '\0' ' ' < "$c" 2>/dev/null)" in *keepalive.sh*|*bin/dev-net.sh*|*bin/wifi-up.sh*|*system/network.sh\ connect*)
+			p=${c#/proc/}; kill "${p%/cmdline}" 2>/dev/null ;; esac
 	done
 	for p in $(pidof wpa_supplicant udhcpc dhcpcd 2>/dev/null); do kill "$p" 2>/dev/null; done
 	ifconfig wlan0 down 2>/dev/null
 	command -v rfkill >/dev/null 2>&1 && rfkill block wifi 2>/dev/null
 	# Miyoo: the PMIC can cut the radio's power rail entirely (guarded no-op elsewhere)
 	[ -x /customer/app/axp_test ] && /customer/app/axp_test wifioff >/dev/null 2>&1
+	# Stay-awake that WiFi armed for SSH (/tmp/stay_awake.wifi) goes with it: nobody can reach SSH now, and it blocked
+	# sleep until reboot (WiFi audit, 2026-11-30). Never on a dev card, where devmode or the Stay Awake tool own it.
+	if [ -f /tmp/stay_awake.wifi ] && [ ! -f "$CARD/devmode" ] && [ ! -f "$CARD/devmode.txt" ] && [ ! -f "$SHARED/dev-stay-awake" ]; then
+		rm -f /tmp/stay_awake
+	fi
 }
 wifi_on() {
 	mv "$WOFF" "$WTXT"; sync
+	[ -f /tmp/stay_awake.wifi ] && touch /tmp/stay_awake # what Off lifted (above)
 	# bring the radio up NOW: the same step the boot path runs, per platform
 	sh "$SYSTEM_PATH/bin/wifi-up.sh" >/dev/null 2>&1 &
 }
