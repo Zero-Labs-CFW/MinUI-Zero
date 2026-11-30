@@ -311,7 +311,7 @@ WIFI_TXT=/mnt/mmc/wifi.txt
 	# config at RUNTIME (never baked into the image — the build wipes them) and consumed by net.sh
 	# connect below. SSID must be BROADCAST: muOS's scan-based SSID_PRESENT + password.sh (normal-length
 	# passphrase) don't set scan_ssid, so a hidden SSID fails here exactly as it would on stock muOS.
-	_line=$(sed '/^#/d;/^[[:space:]]*$/d' "$WIFI_TXT" | head -1)
+	_line=$(tr -d '\r' < "$WIFI_TXT" | sed "1s/^$(printf '\357\273\277')//;/^#/d;/^[[:space:]]*\$/d" | head -1)
 	_ssid=${_line%%:*}; _psk=${_line#*:}
 	if [ -n "$_ssid" ] && [ "$_ssid" != "$_line" ] && [ -f /opt/muos/script/var/func.sh ]; then
 		# sub-subshell so whatever func.sh defines/sets stays contained (never touches the SSH block)

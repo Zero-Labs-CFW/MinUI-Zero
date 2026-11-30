@@ -10,7 +10,7 @@ SYS="${SYSTEM_PATH:?}"
 LOGS="${LOGS_PATH:?}"
 
 [ -f "$SD/wifi.txt" ] || exit 0
-_w=$(sed '/^#/d;/^[[:space:]]*$/d' "$SD/wifi.txt" | head -1)
+_w=$(tr -d '\r' < "$SD/wifi.txt" | sed "1s/^$(printf '\357\273\277')//;/^#/d;/^[[:space:]]*\$/d" | head -1)
 _ssid=${_w%%:*}; _psk=${_w#*:}
 [ -n "$_ssid" ] && [ "$_ssid" != "$_w" ] || exit 0
 mkdir -p "$LOGS"

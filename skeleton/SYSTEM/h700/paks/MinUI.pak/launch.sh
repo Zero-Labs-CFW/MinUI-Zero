@@ -190,7 +190,7 @@ done
 WIFI_TXT="$SDCARD_PATH/wifi.txt"
 # a board with no radio (bin/board radio: the RG28XX) skips the bring-up and the monitor, as minui-frontend.sh does
 ( if [ -f "$WIFI_TXT" ] && [ "$(sh "$SYSTEM_PATH/bin/board" radio 2>/dev/null)" != none ]; then
-	_line=$(sed '/^#/d;/^[[:space:]]*$/d' "$WIFI_TXT" | head -1)
+	_line=$(tr -d '\r' < "$WIFI_TXT" | sed "1s/^$(printf '\357\273\277')//;/^#/d;/^[[:space:]]*\$/d" | head -1)
 	_ssid=${_line%%:*}; _psk=${_line#*:}
 	if [ -n "$_ssid" ] && [ "$_ssid" != "$_line" ]; then
 		# The connect itself (muOS network.sh, or wpa_supplicant + udhcpc on a bare layer) lives in

@@ -9,7 +9,7 @@ LOG="${LOGS_PATH:?}/launch.txt"
 [ -f "$SD/wifi.txt" ] || exit 0
 # a board with no radio (the RG28XX) has nothing to bring up
 [ "$(sh "$(dirname "$0")/board" radio 2>/dev/null)" = none ] && exit 0
-_line=$(sed '/^#/d;/^[[:space:]]*$/d' "$SD/wifi.txt" | head -1)
+_line=$(tr -d '\r' < "$SD/wifi.txt" | sed "1s/^$(printf '\357\273\277')//;/^#/d;/^[[:space:]]*\$/d" | head -1)
 _ssid=${_line%%:*}; _psk=${_line#*:}
 [ -n "$_ssid" ] && [ "$_ssid" != "$_line" ] || exit 0
 # Tools > WiFi blocks the radio on TURN OFF; undo that first (no-op at boot)

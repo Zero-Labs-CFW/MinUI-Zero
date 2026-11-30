@@ -375,7 +375,7 @@ echo $CPU_SPEED_PERF > $CPU_PATH 2>/dev/null || true
 late_wifi_cfg() {
 sh "$SYSTEM_PATH/bin/wifi-adopt.sh" 2>/dev/null
 if [ -f "$SDCARD_PATH/wifi.txt" ]; then
-	_w=$(sed '/^#/d;/^[[:space:]]*$/d' "$SDCARD_PATH/wifi.txt" | head -1)
+	_w=$(tr -d '\r' < "$SDCARD_PATH/wifi.txt" | sed "1s/^$(printf '\357\273\277')//;/^#/d;/^[[:space:]]*\$/d" | head -1)
 	_ssid=${_w%%:*}; _psk=${_w#*:}
 	if [ -n "$_ssid" ] && [ "$_ssid" != "$_w" ]; then
 		mkdir -p "$SHARED_USERDATA_PATH"
