@@ -43,6 +43,7 @@ sleep 2
 ifconfig wlan0 up
 killall wpa_supplicant 2>/dev/null; killall udhcpc 2>/dev/null
 /customer/app/wpa_supplicant -B -D nl80211 -iwlan0 -c /appconfigs/wpa_supplicant.conf
-udhcpc -i wlan0 -t 8 -T 3 -b 2>/dev/null &
+# -s: this rootfs has no default udhcpc script, so without ours the lease is never applied (issue #9)
+udhcpc -i wlan0 -t 8 -T 3 -b -s "$SYS/bin/udhcpc.script" 2>/dev/null &
 command -v iw >/dev/null 2>&1 && iw dev wlan0 set power_save off 2>/dev/null
 } >> "$LOGS/wifi.txt.log" 2>&1

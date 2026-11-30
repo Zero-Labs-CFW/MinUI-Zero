@@ -17,6 +17,8 @@ eng() { sh "$ENGINE" "$@"; }
 
 AP_IF=${AP_IF:-wlan1}
 STA_IF=${STA_IF:-wlan0}
+# The MMP rootfs has no default udhcpc script (issue #9); ours applies the lease. Elsewhere the rootfs default does.
+UDHCPC_S=""; [ -f "${SYSTEM_PATH:-}/bin/udhcpc.script" ] && UDHCPC_S="-s $SYSTEM_PATH/bin/udhcpc.script"
 AP_IP=${AP_IP:-192.168.42.1}
 AP_PORT=${AP_PORT:-8145}
 # the Miyoo keeps its supplicant off PATH (/customer/app); the others have it on PATH
@@ -407,7 +409,7 @@ join() { # <ssid> <psk> : leave home wifi, join the receiver AP BY NAME (no manu
 	"$WPA" -B -Dnl80211 -i"$STA_IF" -c /tmp/dsync-join.conf >/dev/null 2>&1
 	i=0
 	while [ "$i" -lt 90 ]; do
-		udhcpc -i "$STA_IF" -n -q >/dev/null 2>&1
+		udhcpc -i "$STA_IF" -n -q $UDHCPC_S >/dev/null 2>&1
 		ipx=$(ip -4 addr show "$STA_IF" 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -1)
 		case "$ipx" in 192.168.42.*) echo "$ipx"; return 0 ;; esac
 		sleep 3; i=$((i+3))
@@ -433,7 +435,7 @@ restore_wifi() { # bring STA_IF back onto the saved home network
 		else wpa_cli -i "$STA_IF" status 2>/dev/null | grep -q 'wpa_state=COMPLETED' && break; fi
 		sleep 1; i=$((i+1))
 	done
-	udhcpc -i "$STA_IF" -n -q 2>/dev/null || { sleep 3; udhcpc -i "$STA_IF" -n -q 2>/dev/null; }
+	udhcpc -i "$STA_IF" -n -q $UDHCPC_S 2>/dev/null || { sleep 3; udhcpc -i "$STA_IF" -n -q $UDHCPC_S 2>/dev/null; }
 	# muOS (h700) manages the station through dhcpcd; we killed it to join, and without it the Plus
 	# came back with no address management at all. Put it back exactly as the firmware runs it.
 	if command -v dhcpcd >/dev/null 2>&1 && ! pidof dhcpcd >/dev/null 2>&1; then dhcpcd "$STA_IF" >/dev/null 2>&1; fi
