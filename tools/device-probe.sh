@@ -31,6 +31,8 @@ say "  hostapd drivers"  "$(strings "$(command -v hostapd || ls /mnt/SDCARD/.sys
 say "wpa_supplicant"     "$(command -v wpa_supplicant || ls /customer/app/wpa_supplicant 2>/dev/null || echo NONE)"
 say "http server"        "$(command -v httpd >/dev/null && echo 'busybox httpd' || (command -v darkhttpd >/dev/null && echo darkhttpd) || echo NONE)"
 say "dhcp server"        "$(command -v udhcpd >/dev/null && echo udhcpd || (command -v dnsmasq >/dev/null && echo dnsmasq) || echo NONE)"
+# TrimUI's udhcpc calls pass no -s and rely on the firmware's script; the Miyoo had none (issue #9)
+say "udhcpc script"      "$(ls /usr/share/udhcpc/default.script 2>/dev/null || echo 'NONE (udhcpc needs -s)')"
 say "station managed by" "$(pidof dhcpcd >/dev/null 2>&1 && echo dhcpcd; pidof wpa_supplicant >/dev/null 2>&1 && echo wpa_supplicant; pidof udhcpc >/dev/null 2>&1 && echo udhcpc)"
 say "rfkill"             "$(command -v rfkill >/dev/null && rfkill list 2>/dev/null | grep -c 'Soft blocked: yes' | sed 's/^/soft-blocked=/' || echo none)"
 say "vendor radio tool"  "$([ -x /customer/app/axp_test ] && echo '/customer/app/axp_test (Miyoo: wifion only when wlan0 absent!)' || echo none)"
