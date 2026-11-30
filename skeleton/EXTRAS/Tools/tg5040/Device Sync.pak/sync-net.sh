@@ -425,6 +425,16 @@ join() { # <ssid> <psk> : leave home wifi, join the receiver AP BY NAME (no manu
 	done
 	echo ""; return 1
 }
+# Settings > WiFi Off while restore_wifi ran in the background (the menu is back during it): leave the radio off.
+# Settings cannot kill restore_wifi, or muos_resume never thaws the muOS monitor (Fable review).
+wifi_toggled_off() { [ -n "${SDCARD_PATH:-}" ] && [ -f "$SDCARD_PATH/wifi.txt.off" ] && [ ! -f "$SDCARD_PATH/wifi.txt" ]; }
+leave_wifi_off() {
+	kill_named wpa_supplicant; kill_named udhcpc; kill_named dhcpcd
+	ifconfig "$STA_IF" down 2>/dev/null
+	command -v rfkill >/dev/null 2>&1 && rfkill block wifi 2>/dev/null
+	[ -x /customer/app/axp_test ] && /customer/app/axp_test wifioff >/dev/null 2>&1
+	rm -f "$MUOS_KA"; muos_resume
+}
 restore_wifi() { # bring STA_IF back onto the saved home network
 	# No saved config means we never changed the radio -- so do NOT restart wpa_supplicant with a
 	# guessed conf. Doing exactly that (fallback /etc/wifi/wpa_supplicant.conf) knocked a Brick off its
@@ -444,16 +454,7 @@ restore_wifi() { # bring STA_IF back onto the saved home network
 		else "$WPA_CLI" -i "$STA_IF" status 2>/dev/null | grep -q 'wpa_state=COMPLETED' && break; fi
 		sleep 1; i=$((i+1))
 	done
-	# Settings > WiFi Off while this ran in the background (the menu is back during the poll): leave the radio off.
-	# Settings cannot kill this script, or muos_resume below never thaws the muOS monitor (Fable review).
-	if [ -n "${SDCARD_PATH:-}" ] && [ -f "$SDCARD_PATH/wifi.txt.off" ] && [ ! -f "$SDCARD_PATH/wifi.txt" ]; then
-		kill_named wpa_supplicant
-		ifconfig "$STA_IF" down 2>/dev/null
-		command -v rfkill >/dev/null 2>&1 && rfkill block wifi 2>/dev/null
-		[ -x /customer/app/axp_test ] && /customer/app/axp_test wifioff >/dev/null 2>&1
-		rm -f "$MUOS_KA"; muos_resume
-		return 0
-	fi
+	if wifi_toggled_off; then leave_wifi_off; return 0; fi
 	# muOS keeps the lease with dhcpcd (below), so a one-shot lease is enough there. Elsewhere start ONE long-lived
 	# client, as boot does: one-shots left nothing to renew the home lease after a sync (WiFi audit, 2026-11-30).
 	# It returns once leased (or backgrounds after its tries) and keeps renewing.
@@ -463,6 +464,8 @@ restore_wifi() { # bring STA_IF back onto the saved home network
 		kill_named udhcpc
 		udhcpc -i "$STA_IF" -b $UDHCPC_S >/dev/null 2>&1
 	fi
+	# again after the lease step, which can take ~20 s: an Off during it undoes what started (Fable re-review)
+	if wifi_toggled_off; then leave_wifi_off; return 0; fi
 	# muOS (h700) manages the station through dhcpcd; we killed it to join, and without it the Plus
 	# came back with no address management at all. Put it back exactly as the firmware runs it.
 	if command -v dhcpcd >/dev/null 2>&1 && ! pidof dhcpcd >/dev/null 2>&1; then dhcpcd "$STA_IF" >/dev/null 2>&1; fi

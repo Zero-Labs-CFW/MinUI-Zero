@@ -356,9 +356,10 @@ WIFI_TXT=/mnt/mmc/wifi.txt
 			trim_log
 			echo "wifi monitor: offline, re-running connect" >> "$LOG"
 			# stop keepalive.sh first: its own disconnect (driver unload) landed mid-connect, and every connect starts
-			# a new one without stopping the old (Fable review). By command line: a script.
+			# a new one without stopping the old (Fable review). By command line: a script. Also the disconnect or
+			# connect it already started, which a killed shell leaves running (Fable re-review).
 			for _c in /proc/[0-9]*/cmdline; do
-				case "$(tr '\0' ' ' < "$_c" 2>/dev/null)" in *keepalive.sh*) _k=${_c#/proc/}; kill "${_k%/cmdline}" 2>/dev/null || : ;; esac
+				case "$(tr '\0' ' ' < "$_c" 2>/dev/null)" in *keepalive.sh*|*system/network.sh\ disconnect*|*system/network.sh\ connect*) _k=${_c#/proc/}; kill "${_k%/cmdline}" 2>/dev/null || : ;; esac
 			done
 			/opt/muos/script/system/network.sh connect >> "$LOG" 2>&1
 			bt_off
