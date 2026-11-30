@@ -375,7 +375,7 @@ echo $CPU_SPEED_PERF > $CPU_PATH 2>/dev/null || true
 late_wifi_cfg() {
 sh "$SYSTEM_PATH/bin/wifi-adopt.sh" 2>/dev/null
 if [ -f "$SDCARD_PATH/wifi.txt" ]; then
-	_w=$(sed '/^#/d;/^[[:space:]]*$/d' "$SDCARD_PATH/wifi.txt" | head -1)
+	_w=$(tr -d '\r' < "$SDCARD_PATH/wifi.txt" | sed "1s/^$(printf '\357\273\277')//;/^#/d;/^[[:space:]]*\$/d" | head -1)
 	_ssid=${_w%%:*}; _psk=${_w#*:}
 	if [ -n "$_ssid" ] && [ "$_ssid" != "$_w" ]; then
 		mkdir -p "$SHARED_USERDATA_PATH"
@@ -383,7 +383,7 @@ if [ -f "$SDCARD_PATH/wifi.txt" ]; then
 		# not split or run (Codex review, 2026-10-07: "My Home" set nothing and ran "Home")
 		_q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 		printf 'SSID=%s\nPSK=%s\n' "$(_q "$_ssid")" "$(_q "$_psk")" > "$SHARED_USERDATA_PATH/wifi.conf"
-		touch "$SHARED_USERDATA_PATH/enable-ssh"
+		touch "$SHARED_USERDATA_PATH/enable-ssh" "$SHARED_USERDATA_PATH/wifi.derived" # marks the pair as ours: below
 	fi
 elif [ -f "$SDCARD_PATH/wifi.txt.off" ]; then
 	# WiFi Toggle turned it off: drop the pair we DERIVED from wifi.txt (above). Left behind, they
@@ -392,7 +392,11 @@ elif [ -f "$SDCARD_PATH/wifi.txt.off" ]; then
 	# (Dan, on-device 2026-09-08). wifi.txt is the source of truth; the derived files must not
 	# outlive it. Keyed on wifi.txt.off (our toggle's own marker) so a LEGACY manual setup
 	# (enable-ssh + wifi.conf, no wifi.txt*) is untouched: it has neither wifi.txt nor wifi.txt.off.
-	rm -f "$SHARED_USERDATA_PATH/wifi.conf" "$SHARED_USERDATA_PATH/enable-ssh"
+	rm -f "$SHARED_USERDATA_PATH/wifi.conf" "$SHARED_USERDATA_PATH/enable-ssh" "$SHARED_USERDATA_PATH/wifi.derived"
+elif [ -f "$SHARED_USERDATA_PATH/wifi.derived" ]; then
+	# wifi.txt deleted on a computer: also off. The pair came from it (wifi.derived), so it goes too; wifi-adopt.sh
+	# used to write wifi.txt back from it, password and all (WiFi audit, 2026-11-30). A legacy manual pair has no marker.
+	rm -f "$SHARED_USERDATA_PATH/wifi.conf" "$SHARED_USERDATA_PATH/enable-ssh" "$SHARED_USERDATA_PATH/wifi.derived"
 fi
 }
 # MtpDaemon and ntpd are USB/clock daemons with NOTHING to do with wifi or SSH, and they used to

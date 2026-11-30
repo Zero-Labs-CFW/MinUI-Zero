@@ -64,11 +64,17 @@ after() {
 	# A game turned WiFi off (MinUI.pak, D68): keep it off until the game exits, or waking mid-game brings
 	# back the stalls. Matters after an auto-resumed boot, where the stock S96 wpa_supplicant starts late.
 	if [ -f /tmp/game-wifi-off ]; then wpa_running=; fi
+	# Only a card that has WiFi on: the firmware's late S96 wpa_supplicant runs behind the radio block on a WiFi-off
+	# card, and restarting it here left a supplicant and a udhcpc retrying on a dead radio after every wake (WiFi
+	# audit, 2026-11-30). Same test boot uses to run dev-net.sh, minus a wifi.txt.off toggled off.
+	SD=/mnt/SDCARD
+	if [ ! -f "$SD/wifi.txt" ] && [ ! -f "$SD/devmode" ] && [ ! -f "$SD/devmode.txt" ] &&
+		{ [ ! -f "$SD/.userdata/shared/enable-ssh" ] || [ -f "$SD/wifi.txt.off" ]; }; then wpa_running=; fi
 
 	if [ -n "$wpa_running" ]; then
 		>&2 echo "Starting wpa_supplicant..."
 		wpa_supplicant -B -D nl80211 -iwlan0 -c /etc/wifi/wpa_supplicant.conf -O /etc/wifi/sockets || true
-		( udhcpc -i wlan0 & )
+		( udhcpc -i wlan0 >/dev/null 2>&1 & )
 	fi
 }
 

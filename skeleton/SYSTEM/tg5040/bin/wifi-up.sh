@@ -10,7 +10,7 @@ SYS="${SYSTEM_PATH:?}"
 SHARED="${SHARED_USERDATA_PATH:?}"
 
 [ -f "$SD/wifi.txt" ] || exit 0
-_w=$(sed '/^#/d;/^[[:space:]]*$/d' "$SD/wifi.txt" | head -1)
+_w=$(tr -d '\r' < "$SD/wifi.txt" | sed "1s/^$(printf '\357\273\277')//;/^#/d;/^[[:space:]]*\$/d" | head -1)
 _ssid=${_w%%:*}; _psk=${_w#*:}
 [ -n "$_ssid" ] && [ "$_ssid" != "$_w" ] || exit 0
 mkdir -p "$SHARED"
@@ -18,5 +18,5 @@ mkdir -p "$SHARED"
 # or run (same as MinUI.pak/launch.sh's write)
 _q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 printf 'SSID=%s\nPSK=%s\n' "$(_q "$_ssid")" "$(_q "$_psk")" > "$SHARED/wifi.conf"
-touch "$SHARED/enable-ssh"
+touch "$SHARED/enable-ssh" "$SHARED/wifi.derived" # wifi.derived: see bin/wifi-adopt.sh
 exec sh "$SYS/bin/dev-net.sh"

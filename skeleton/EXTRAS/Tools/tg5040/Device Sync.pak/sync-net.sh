@@ -23,6 +23,7 @@ AP_IP=${AP_IP:-192.168.42.1}
 AP_PORT=${AP_PORT:-8145}
 # the Miyoo keeps its supplicant off PATH (/customer/app); the others have it on PATH
 WPA=$(command -v wpa_supplicant 2>/dev/null || echo /customer/app/wpa_supplicant)
+WPA_CLI=$(command -v wpa_cli 2>/dev/null || echo /customer/app/wpa_cli)   # same for wpa_cli (WiFi audit, 2026-11-30)
 # The Miyoo vendor wpa_supplicant links libnl-tiny.so from /customer/lib; guarantee that dir is on
 # the loader path for every vendor-binary call (host, join, restore). Harmless where the dir is absent.
 export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}/customer/lib:/config/lib"
@@ -239,7 +240,7 @@ ap_up() { # <ssid> <psk> : raise AP on wlan1 at wlan0's channel; leaves wlan0 al
   fi
   # no iw (Miyoo): the running supplicant knows the frequency
   if [ -z "$ch" ]; then
-    fr=$(wpa_cli -i "$STA_IF" status 2>/dev/null | sed -n "s/^freq=//p" | head -1)
+    fr=$("$WPA_CLI" -i "$STA_IF" status 2>/dev/null | sed -n "s/^freq=//p" | head -1)
     [ -n "$fr" ] && [ "$fr" -lt 5000 ] && ch=$(( (fr - 2407) / 5 ))
   fi
   [ -z "$ch" ] && ch=6
@@ -355,11 +356,14 @@ HOME_CONF_FLAG=/tmp/dsync-home-conf
 # every 60 s and on failure disconnects + reconnects home WiFi (killing our join supplicant: the Plus dropped
 # the Brick Pro hotspot 30 s in, link test 2026-09-21), and our own frontend monitor re-runs the connect
 # after 90 s without an IPv4 on wlan0 (which a Plus HOST has none). Pause both for the session: kill the
-# keepalive (restarted at restore), freeze the monitor subshell (the parent of its `sleep 45`) with SIGSTOP
+# keepalive (restarted at restore, only if one was running: a WiFi-off device got one it never had, WiFi audit
+# 2026-11-30), freeze the monitor subshell (the parent of its `sleep 45`) with SIGSTOP
 # and thaw it at restore. Nothing here runs on a device without muOS.
 MUOS_MON=/tmp/dsync-muos-monitor
+MUOS_KA=/tmp/dsync-muos-keepalive
 muos_pause() {
 	[ -x /opt/muos/script/system/network.sh ] || return 0
+	pidof keepalive.sh >/dev/null 2>&1 && : > "$MUOS_KA"
 	killall -9 keepalive.sh 2>/dev/null
 	for p in $(pidof sleep 2>/dev/null); do
 		case "$(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null)" in "sleep 45 "*|"sleep 45") 
@@ -371,6 +375,8 @@ muos_pause() {
 muos_resume() {
 	[ -x /opt/muos/script/system/network.sh ] || return 0
 	for pp in $(cat "$MUOS_MON" 2>/dev/null); do kill -CONT "$pp" 2>/dev/null; done; rm -f "$MUOS_MON"
+	[ -f "$MUOS_KA" ] || return 0
+	rm -f "$MUOS_KA"
 	pidof keepalive.sh >/dev/null 2>&1 || [ ! -x /opt/muos/script/web/keepalive.sh ] || (/opt/muos/script/web/keepalive.sh >/dev/null 2>&1 </dev/null &)
 }
 save_home_wifi() {
@@ -400,6 +406,9 @@ join() { # <ssid> <psk> : leave home wifi, join the receiver AP BY NAME (no manu
 	printf 'network={\n\tssid="%s"\n\tpsk="%s"\n}\n' "$ssid" "$psk" > /tmp/dsync-join.conf
 	kill_named dhcpcd            # muOS: its wpa_supplicant hook would undo the join (see ap_up)
 	kill_named wpa_supplicant
+	# the home udhcpc daemon too: left alive it kept the home lease while we readdressed the interface twice, and
+	# could renew or drop an address under the restored link later (WiFi audit, 2026-11-30)
+	kill_named udhcpc
 	[ -x /customer/app/axp_test ] && [ ! -e "/sys/class/net/${STA_IF:-wlan0}" ] && /customer/app/axp_test wifion >/dev/null 2>&1   # Miyoo: the radio rail may be off
 	ifconfig "$STA_IF" up 2>/dev/null          # in case WiFi was off (interface down)
 	# stdout too, NOT just stderr: wpa_supplicant prints "Successfully initialized wpa_supplicant"
@@ -432,10 +441,18 @@ restore_wifi() { # bring STA_IF back onto the saved home network
 	# race (no lease = associated but addressless = unreachable). Poll up to ~20s, then retry the lease.
 	i=0; while [ "$i" -lt 20 ]; do
 		if command -v iw >/dev/null 2>&1; then iw dev "$STA_IF" link 2>/dev/null | grep -q '^Connected' && break
-		else wpa_cli -i "$STA_IF" status 2>/dev/null | grep -q 'wpa_state=COMPLETED' && break; fi
+		else "$WPA_CLI" -i "$STA_IF" status 2>/dev/null | grep -q 'wpa_state=COMPLETED' && break; fi
 		sleep 1; i=$((i+1))
 	done
-	udhcpc -i "$STA_IF" -n -q $UDHCPC_S 2>/dev/null || { sleep 3; udhcpc -i "$STA_IF" -n -q $UDHCPC_S 2>/dev/null; }
+	# muOS keeps the lease with dhcpcd (below), so a one-shot lease is enough there. Elsewhere start ONE long-lived
+	# client, as boot does: one-shots left nothing to renew the home lease after a sync (WiFi audit, 2026-11-30).
+	# It returns once leased (or backgrounds after its tries) and keeps renewing.
+	if command -v dhcpcd >/dev/null 2>&1; then
+		udhcpc -i "$STA_IF" -n -q $UDHCPC_S 2>/dev/null || { sleep 3; udhcpc -i "$STA_IF" -n -q $UDHCPC_S 2>/dev/null; }
+	else
+		kill_named udhcpc
+		udhcpc -i "$STA_IF" -b $UDHCPC_S >/dev/null 2>&1
+	fi
 	# muOS (h700) manages the station through dhcpcd; we killed it to join, and without it the Plus
 	# came back with no address management at all. Put it back exactly as the firmware runs it.
 	if command -v dhcpcd >/dev/null 2>&1 && ! pidof dhcpcd >/dev/null 2>&1; then dhcpcd "$STA_IF" >/dev/null 2>&1; fi

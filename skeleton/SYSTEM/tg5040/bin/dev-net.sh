@@ -28,9 +28,13 @@ fi
   #    Brick the sleep/wake cycle made dropbear's key auth flap. STAY_AWAKE_PATH (/tmp/stay_awake)
   #    is honored by PWR_preventAutosleep in api.c, so touching it blocks autosleep for this boot.
   #    /tmp clears on reboot and dev-net re-touches it every boot, so a dev session survives reboots.
-  #    Enabling SSH IS asking to keep the device reachable, so tying the two together is correct;
-  #    it is dev-gated (enable-ssh), never on a user card.
-  touch /tmp/stay_awake 2>/dev/null && echo "stay-awake: armed (no autosleep while SSH is on)"
+  #    Enabling SSH IS asking to keep the device reachable, so tying the two together is correct.
+  #    But wifi.txt alone writes enable-ssh, so every user card with WiFi ran this and never autosleeped
+  #    (WiFi audit, 2026-11-30). Arm it only when a key is provided, as h700 does; devmode arms it in C.
+  # /tmp/stay_awake.wifi says WiFi armed it, so Settings > WiFi Off can lift it again and On re-arm it.
+  if [ -s "$SHARED/authorized_keys" ]; then
+    touch /tmp/stay_awake /tmp/stay_awake.wifi 2>/dev/null && echo "stay-awake: armed (no autosleep while SSH is on)"
+  fi
 
   # Respect the WiFi Toggle: if the user turned WiFi OFF (wifi.txt.off, no wifi.txt), do NOT bring the
   # radio up, even in dev mode. Steps 1-3 below otherwise reassociate from the PERSISTENT
@@ -59,8 +63,26 @@ fi
     . "$SHARED/wifi.conf"
     if [ -n "$SSID" ]; then
       mkdir -p /etc/wifi/sockets
-      if command -v wpa_passphrase >/dev/null 2>&1; then
-        wpa_passphrase "$SSID" "$PSK" > /etc/wifi/wpa_supplicant.conf 2>/dev/null
+      # An open network (empty password) and a 64-hex raw key are not passphrases: wpa_passphrase rejects both,
+      # so write those blocks directly (WiFi audit, 2026-11-30)
+      case "$PSK" in
+        "") _net=$(printf '\tssid="%s"\n\tkey_mgmt=NONE' "$SSID") ;;
+        ????????????????????????????????????????????????????????????????)
+          case "$PSK" in *[!0-9a-fA-F]*) _net= ;; *) _net=$(printf '\tssid="%s"\n\tpsk=%s' "$SSID" "$PSK") ;; esac ;;
+        *) _net= ;;
+      esac
+      if [ -n "$_net" ]; then
+        printf 'ctrl_interface=/etc/wifi/sockets\nupdate_config=1\nnetwork={\n%s\n}\n' "$_net" > /etc/wifi/wpa_supplicant.conf.tmp &&
+          mv -f /etc/wifi/wpa_supplicant.conf.tmp /etc/wifi/wpa_supplicant.conf
+      elif command -v wpa_passphrase >/dev/null 2>&1; then
+        # staged: wpa_passphrase prints its "8..63 characters" error on stdout, which overwrote the
+        # firmware's saved config with that text (WiFi audit, 2026-11-30)
+        if wpa_passphrase "$SSID" "$PSK" > /etc/wifi/wpa_supplicant.conf.tmp 2>/dev/null; then
+          mv -f /etc/wifi/wpa_supplicant.conf.tmp /etc/wifi/wpa_supplicant.conf
+        else
+          rm -f /etc/wifi/wpa_supplicant.conf.tmp
+          echo "wifi: password rejected (needs 8 to 63 characters); kept the saved config"
+        fi
       else
         printf 'ctrl_interface=/etc/wifi/sockets\nupdate_config=1\nnetwork={\n\tssid="%s"\n\tpsk="%s"\n}\n' "$SSID" "$PSK" > /etc/wifi/wpa_supplicant.conf
       fi
@@ -68,9 +90,12 @@ fi
   fi
 
   # 3) (re)start wifi — same invocation the device's own suspend/resume uses
+  # udhcpc too, by pid (busybox killall skips applets): a second client fought the first over the address. Its
+  # output goes nowhere: inside this block it appended every discover and renew to ssh-ip.txt (WiFi audit, 2026-11-30)
   killall -9 wpa_supplicant 2>/dev/null
+  for p in $(pidof udhcpc 2>/dev/null); do kill "$p" 2>/dev/null; done
   wpa_supplicant -B -D nl80211 -iwlan0 -c /etc/wifi/wpa_supplicant.conf -O /etc/wifi/sockets 2>/dev/null || true
-  ( udhcpc -i wlan0 & ) 2>/dev/null || true
+  ( udhcpc -i wlan0 >/dev/null 2>&1 & ) || true
 
   # 4) install the dev SSH public key for non-interactive (key) auth as root
   if [ -f "$SHARED/authorized_keys" ]; then
@@ -106,7 +131,9 @@ fi
   # OpenSSH on :22, that daemon refused our key, and the guard then declined to start the one
   # daemon we actually control, leaving no way in at all (read off the card 2026-08-30).
   # A second listener is free in dev mode and is the difference between debuggable and not.
-  if ! pgrep -f "dropbear.*2022" >/dev/null 2>&1; then
+  # A user card without a key gets no daemon: key-only, it could serve nobody (as on Anbernic; WiFi audit, 2026-11-30).
+  if { [ -f "$SD/devmode" ] || [ -f "$SD/devmode.txt" ] || [ -s /root/.ssh/authorized_keys ]; } &&
+    ! pgrep -f "dropbear.*2022" >/dev/null 2>&1; then
     DBM="$SD/.system/tg5040/bin/dropbearmulti"
     KEY="$SHARED/dropbear_ed25519_host_key"
     if [ -x "$DBM" ]; then
@@ -143,5 +170,5 @@ fi
   echo "ntpd: $(pgrep ntpd >/dev/null 2>&1 && echo STILL-RUNNING || echo stopped)"
 } >> "$LOG" 2>&1
 
-# Keep the link up for the rest of the boot (bin/net-keeper.sh; one instance, exits when dev mode is off)
+# Keep the link up for the rest of the boot (bin/net-keeper.sh; one instance, exits when WiFi and dev mode are off)
 ( sh "$(dirname "$0")/net-keeper.sh" </dev/null >/dev/null 2>&1 & )

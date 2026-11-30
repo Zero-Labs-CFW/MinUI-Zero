@@ -555,6 +555,13 @@ peer_probe(){ k=10
 radio_up(){ command -v rfkill >/dev/null 2>&1 && rfkill unblock wifi 2>/dev/null   # Zero blocks the radio at non-devmode boot
 	if [ ! -e "/sys/class/net/$STA_IF" ]; then
 		[ -x /customer/app/axp_test ] && /customer/app/axp_test wifion >/dev/null 2>&1
+		# Miyoo: likewise only wifi-up.sh loaded 8188fu, at boot with wifi.txt, so a card without one may have no wlan0
+		# (WiFi audit, 2026-11-30). Same candidates as bin/wifi-up.sh.
+		if [ -x /customer/app/axp_test ] && ! grep -q 8188fu /proc/modules 2>/dev/null; then
+			for KO in "$SYSTEM_PATH/lib/modules/8188fu.ko" /config/wifi/8188fu.ko /customer/wifi/8188fu.ko /lib/modules/8188fu.ko; do
+				[ -f "$KO" ] && { insmod "$KO" >/dev/null 2>&1; break; }
+			done
+		fi
 		# Anbernic: the WiFi DRIVER only loads at boot when wifi.txt is on the card, so a card without one
 		# had no wlan0 at all and could neither host nor join (RG35XX H, 2026-09-23). Load it the way the OS
 		# does: muOS's own loader (it knows the per-board quirks), else our rootfs's rcS module.
@@ -580,7 +587,10 @@ pidof wpa_supplicant >/dev/null 2>&1 && HAD_WIFI=1; pidof dhcpcd >/dev/null 2>&1
 RF_WAS_BLOCKED=0; for r in /sys/class/rfkill/rfkill*; do
 	[ "$(cat "$r/type" 2>/dev/null)" = wlan ] && [ "$(cat "$r/state" 2>/dev/null)" = 0 ] && RF_WAS_BLOCKED=1; done
 DRV_WAS_ABSENT=0; [ -e "/sys/class/net/$STA_IF" ] || DRV_WAS_ABSENT=1
-radio_rest(){ # after wifi-off: undo what radio_up did (never the Miyoo rail: unmeasured there)
+radio_rest(){ # after wifi-off: undo what radio_up did
+	# Miyoo: cut the radio rail again, as Settings > WiFi Off does; radio_up powered it and it stayed on
+	# until reboot (WiFi audit, 2026-11-30). No-op on boards without axp_test.
+	[ "$DRV_WAS_ABSENT" = 1 ] && [ -x /customer/app/axp_test ] && /customer/app/axp_test wifioff >/dev/null 2>&1
 	if [ "$DRV_WAS_ABSENT" = 1 ] && [ ! -x /customer/app/axp_test ]; then
 		if [ -x /opt/muos/script/device/network.sh ]; then /opt/muos/script/device/network.sh unload >/dev/null 2>&1
 		else rmmod 8821cs >/dev/null 2>&1; fi
@@ -636,7 +646,9 @@ sh '$NET' ap-down >/dev/null 2>&1"
 if [ "$HAD_WIFI" = 1 ]; then DS_GUARD="$DS_GUARD
 sh '$NET' restore-wifi >/dev/null 2>&1"
 else DS_GUARD="$DS_GUARD
-sh '$NET' wifi-off >/dev/null 2>&1"; fi
+sh '$NET' wifi-off >/dev/null 2>&1"
+	[ "$DRV_WAS_ABSENT" = 1 ] && [ -x /customer/app/axp_test ] && DS_GUARD="$DS_GUARD
+/customer/app/axp_test wifioff >/dev/null 2>&1"; fi
 [ -n "$MUOS_INHIBIT_PID" ] && DS_GUARD="$DS_GUARD
 kill $MUOS_INHIBIT_PID 2>/dev/null"
 [ "$DS_STAY" = 1 ] && DS_GUARD="$DS_GUARD

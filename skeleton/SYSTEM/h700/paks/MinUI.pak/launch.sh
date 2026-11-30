@@ -190,7 +190,7 @@ done
 WIFI_TXT="$SDCARD_PATH/wifi.txt"
 # a board with no radio (bin/board radio: the RG28XX) skips the bring-up and the monitor, as minui-frontend.sh does
 ( if [ -f "$WIFI_TXT" ] && [ "$(sh "$SYSTEM_PATH/bin/board" radio 2>/dev/null)" != none ]; then
-	_line=$(sed '/^#/d;/^[[:space:]]*$/d' "$WIFI_TXT" | head -1)
+	_line=$(tr -d '\r' < "$WIFI_TXT" | sed "1s/^$(printf '\357\273\277')//;/^#/d;/^[[:space:]]*\$/d" | head -1)
 	_ssid=${_line%%:*}; _psk=${_line#*:}
 	if [ -n "$_ssid" ] && [ "$_ssid" != "$_line" ]; then
 		# The connect itself (muOS network.sh, or wpa_supplicant + udhcpc on a bare layer) lives in
@@ -212,6 +212,11 @@ WIFI_TXT="$SDCARD_PATH/wifi.txt"
 				if [ -x /opt/muos/script/system/network.sh ]; then
 					/opt/muos/script/system/network.sh connect >> "$LOG" 2>&1
 				else
+					# one client: -b left a new one in the background on every retry that got no lease (WiFi audit,
+					# 2026-11-30). By comm: this rootfs has no pidof.
+					for _c in /proc/[0-9]*/comm; do
+						read -r _n < "$_c" 2>/dev/null && [ "$_n" = udhcpc ] && { _k=${_c#/proc/}; kill "${_k%/comm}" 2>/dev/null; }
+					done
 					udhcpc -i wlan0 -b -q >> "$LOG" 2>&1
 				fi
 				_down=0
@@ -235,8 +240,10 @@ WIFI_TXT="$SDCARD_PATH/wifi.txt"
 	# escalation POWERS IT OFF after ~2 min, which killed every remote debug session. STAY_AWAKE_PATH
 	# is honored by PWR_preventAutosleep (shared api.c), and blocking autosleep also blocks that
 	# power-off. Only reached when a key is present, i.e. the user opted into SSH; a release image
-	# ships no key and never touches this.
-	touch /tmp/stay_awake 2>/dev/null
+	# ships no key and never touches this. Only with wifi.txt, and marked for Settings > WiFi Off, as in
+	# minui-frontend.sh (the image entry point; this one is the own rootfs's, WiFi audit 2026-11-30).
+	touch /tmp/stay_awake.wifi 2>/dev/null
+	[ -f "$WIFI_TXT" ] && touch /tmp/stay_awake 2>/dev/null
   fi
   echo "net: $(ifconfig wlan0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p') ssh=$(pgrep dropbearmulti >/dev/null && echo up || echo down) awake=$([ -f /tmp/stay_awake ] && echo y || echo n)" >> "$LOG"
 ) &

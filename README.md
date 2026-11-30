@@ -96,14 +96,14 @@ Tools > Settings is the one screen for everything you can change, drawn like the
 | Menu Hints | On / Off | button hints under each list; Off hides them and lists show one more row | `no-hints` = Off |
 | Deep Sleep | On / Off | suspend to RAM when idle (TrimUI, Anbernic); Off sleeps like stock | `.userdata/shared/disable-deep-sleep` = Off |
 | Optimize CPU | Stock / Optimized | per-chip undervolting; A runs or manages it (TrimUI) | |
-| WiFi | On / Off | shown once `wifi.txt` exists; on TrimUI, On also starts SSH on port 2022 (key only, see `authorized_keys`) | `wifi.txt` (renamed `wifi.txt.off` when Off) |
+| WiFi | On / Off | shown once `wifi.txt` exists; on TrimUI, On also starts SSH on port 2022 once you add `authorized_keys` (key only) | `wifi.txt` (renamed `wifi.txt.off` when Off) |
 | Date & Time | | A opens the clock setter, which also owns the menu clock | `.userdata/shared/show-clock` = clock on the menu |
 
 **Files only** (no Settings row)
 
 | File | Effect |
 |---|---|
-| `wifi.txt` | one network per line as `SSID:password`; the password is yours to type |
+| `wifi.txt` | one network as `SSID:password` on the first line; the password is yours to type, empty for an open network; the name can't contain `:` |
 | `timezone` | an IANA name like `America/New_York`, for the clock and DST (TrimUI) |
 | `devmode` | stays awake and starts SSH; for development, costs idle battery |
 | `restore-boot-env.txt` | puts the TrimUI boot settings and kernel back to stock and keeps Zero from setting them again on that device, until `enable-zero-kernel.txt`; removed once done (TrimUI) |
