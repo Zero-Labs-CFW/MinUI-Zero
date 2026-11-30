@@ -1,0 +1,51 @@
+#!/bin/sh
+# One local report per boot. Never collect logs, cmdline, peripheral names or identifiers.
+card=${SDCARD_PATH:-/mnt/mmc}
+root=${REPORT_TEST_ROOT:-}
+sys=$root/sys
+proc=$root/proc
+run=$root/run
+umask 077
+mkdir "$run/zero-device-report.lock" || exit 0
+tmp=$(mktemp "$card/.zero-device-report.XXXXXX") || exit 1
+trap 'rm -f "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+field() { if [ -s "$2" ] || [ -r "$2" ]; then
+	printf '%s=' "$1"; tr -d '\000\n' < "$2"; printf '\n'
+	else printf '%s=unavailable\n' "$1"; fi; }
+irq() {
+	sed -n 's/^.*irq:[[:space:]]*\([0-9][0-9]*\).*$/\1/p' "$sys/class/disp/disp/attr/sys" 2>/dev/null | head -1
+}
+{
+	echo 'ZERO device report v1'
+	ver="$card/.system/version.txt"
+	printf 'release=%s\ncommit=%s\n' "$(sed -n '1p' "$ver")" "$(sed -n '2p' "$ver")"
+	field chosen "$root/opt/minui-zero/boards/chosen"
+	field board_config "$root/opt/muos/device/config/board/name"
+	field dt_model "$proc/device-tree/model"
+	for panel in "$proc"/device-tree/soc*/lcd0@*; do
+		[ -d "$panel" ] || continue
+		field dt_lcd_driver "$panel/lcd_driver_name"
+		for p in lcd_x lcd_y lcd_dclk_freq lcd_ht lcd_vt lcd_hbp lcd_vbp lcd_hspw lcd_vspw; do
+			# DT cells are big-endian. Preserve bytes; never infer a measured Hz.
+			v=$(od -An -tx1 -N4 "$panel/$p" 2>/dev/null | tr -d ' \n')
+			printf 'dt_%s=%s\n' "$p" "${v:-unavailable}"
+		done
+		break
+	done
+	field suspend_modes "$sys/power/state"
+	for supply in "$sys"/class/power_supply/*; do
+		[ "$(cat "$supply/type" 2>/dev/null)" = Battery ] || continue
+		field battery_status "$supply/status"; field battery_percent "$supply/capacity"; break
+	done
+	for dev in "$sys"/class/input/event*; do
+		[ -d "$dev" ] || continue
+		field "input_${dev##*/}_ev_bits" "$dev/device/capabilities/ev"
+	done
+	i=0
+	while [ ! -s "$run/zero-present-first" ] && [ "$i" -lt 10 ]; do sleep 1; i=$((i+1)); done
+	a=$(irq); sleep 1; b=$(irq)
+	if [ -s "$run/zero-present-first" ]; then cat "$run/zero-present-first"; else echo 'present=unavailable'; fi
+	case "$a:$b" in :*|*:) change=unavailable;; *) if [ "$a" = "$b" ]; then change=no; else change=yes; fi;; esac
+	printf 'irq_start=%s\nirq_end=%s\nirq_changed_1s=%s\n' "${a:-unavailable}" "${b:-unavailable}" "$change"
+} > "$tmp" && mv -f "$tmp" "$card/ZERO-DEVICE-REPORT.txt"

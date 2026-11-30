@@ -18,14 +18,20 @@ class FrameReceiptTests(unittest.TestCase):
 #include <assert.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
 #include <stdint.h>
 #include <time.h>
 #include <unistd.h>
 static int quiet, frames, logs, quiet_writes, fail_clock, fail_id, metadata;
+static struct { int use_disp; struct { unsigned xres,yres,xres_virtual,yres_virtual,bits_per_pixel; } vinfo;
+                struct { unsigned line_length,smem_len; } finfo; } vid;
+static char captured[256];
+#define dprintf(fd, ...) (assert((fd) == 15), snprintf(captured, sizeof captured, __VA_ARGS__))
 static int fake_open(const char *p, int flags, ...) {
     (void)flags;
+    if (!strcmp(p, "/run/zero-present-first")) { assert(flags & O_EXCL); return 15; }
     if (!strcmp(p, "/run/zero-display-frame")) { ++frames; return 10; }
     if (!strcmp(p, "/run/zero-menu-frame")) { ++quiet_writes; return 11; }
     if (!strcmp(p, "/dev/shm/zero-boot")) { ++logs; return 12; }
@@ -65,7 +71,10 @@ int main(int argc, char **argv) {
     quiet = argc > 1 && !strcmp(argv[1], "quiet");
     fail_clock = argc > 2 && !strcmp(argv[2], "clock-fail");
     fail_id = argc > 2 && !strcmp(argv[2], "id-fail");
+    setenv("ZERO_H700_REPORT_FRAME", "1", 1);
+    vid.use_disp = !quiet;
     first_frame_mark(); first_frame_mark();
+    assert(strstr(captured, quiet ? "present=fbdev\n" : "present=de\n"));
     assert(frames == 1);
     assert(metadata == (!fail_clock && !fail_id));
     assert(logs == !quiet && quiet_writes == !quiet);
