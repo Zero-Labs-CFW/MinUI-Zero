@@ -343,11 +343,11 @@ WIFI_TXT=/mnt/mmc/wifi.txt
 	# was one-shot before (WiFi audit, 2026-11-30). An address with the station no longer associated (iw link)
 	# counts as offline: muOS keepalive.sh exits at once when DHCP gave no nameserver, so nothing else noticed.
 	( _down=0; _miss=0
+	  _online() { ip -4 -o addr show wlan0 2>/dev/null | grep -q inet && ! iw dev wlan0 link 2>/dev/null | grep -q '^Not connected'; }
 	  while : ; do
 		sleep 45
 		[ -f "$WIFI_TXT" ] || { _down=0; continue; } # turned On later: Settings' own connect runs first
-		if ip -4 -o addr show wlan0 2>/dev/null | grep -q inet &&
-			! iw dev wlan0 link 2>/dev/null | grep -q '^Not connected'; then
+		if _online; then
 			bt_off # keepalive.sh's own reconnect runs `rfkill unblock all` too (Fable review); writes only if unblocked
 			_down=0; _miss=0; continue
 		fi
@@ -356,11 +356,15 @@ WIFI_TXT=/mnt/mmc/wifi.txt
 			trim_log
 			echo "wifi monitor: offline, re-running connect" >> "$LOG"
 			# stop keepalive.sh first: its own disconnect (driver unload) landed mid-connect, and every connect starts
-			# a new one without stopping the old (Fable review). By command line: a script. Also the disconnect or
-			# connect it already started, which a killed shell leaves running (Fable re-review).
+			# a new one without stopping the old (Fable review). By command line: a script. Then WAIT for a muOS network
+			# step it already started (disconnect, connect, the driver load/unload under them): killing one left its
+			# modprobe running under our connect (Fable re-reviews). Up to 60 s; skip the connect if that one worked.
 			for _c in /proc/[0-9]*/cmdline; do
-				case "$(tr '\0' ' ' < "$_c" 2>/dev/null)" in *keepalive.sh*|*system/network.sh\ disconnect*|*system/network.sh\ connect*) _k=${_c#/proc/}; kill "${_k%/cmdline}" 2>/dev/null || : ;; esac
+				case "$(tr '\0' ' ' < "$_c" 2>/dev/null)" in *keepalive.sh*) _k=${_c#/proc/}; kill "${_k%/cmdline}" 2>/dev/null || : ;; esac
 			done
+			_w=0
+			while [ $_w -lt 60 ] && grep -qs 'muos/script/.*network\.sh' /proc/[0-9]*/cmdline; do sleep 1; _w=$((_w+1)); done
+			if _online; then echo "wifi monitor: back online after muOS's own reconnect" >> "$LOG"; bt_off; _down=0; continue; fi
 			/opt/muos/script/system/network.sh connect >> "$LOG" 2>&1
 			bt_off
 			_down=0
