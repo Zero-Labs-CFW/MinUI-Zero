@@ -555,6 +555,13 @@ peer_probe(){ k=10
 radio_up(){ command -v rfkill >/dev/null 2>&1 && rfkill unblock wifi 2>/dev/null   # Zero blocks the radio at non-devmode boot
 	if [ ! -e "/sys/class/net/$STA_IF" ]; then
 		[ -x /customer/app/axp_test ] && /customer/app/axp_test wifion >/dev/null 2>&1
+		# Miyoo: likewise only wifi-up.sh loaded 8188fu, at boot with wifi.txt, so a card without one may have no wlan0
+		# (WiFi audit, 2026-11-30). Same candidates as bin/wifi-up.sh.
+		if [ -x /customer/app/axp_test ] && ! grep -q 8188fu /proc/modules 2>/dev/null; then
+			for KO in "$SYSTEM_PATH/lib/modules/8188fu.ko" /config/wifi/8188fu.ko /customer/wifi/8188fu.ko /lib/modules/8188fu.ko; do
+				[ -f "$KO" ] && { insmod "$KO" >/dev/null 2>&1; break; }
+			done
+		fi
 		# Anbernic: the WiFi DRIVER only loads at boot when wifi.txt is on the card, so a card without one
 		# had no wlan0 at all and could neither host nor join (RG35XX H, 2026-09-23). Load it the way the OS
 		# does: muOS's own loader (it knows the per-board quirks), else our rootfs's rcS module.
