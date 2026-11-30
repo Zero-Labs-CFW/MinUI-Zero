@@ -30,7 +30,9 @@ if [ -x /opt/muos/script/system/network.sh ] && [ -f /opt/muos/script/var/func.s
 	  SET_VAR "config" "settings/network/compat"     "1"
 	  SET_VAR "config" "settings/network/wait_timer" "10"
 	  SET_VAR "config" "settings/network/monitor"    "1" )
-	/opt/muos/script/system/network.sh connect >> "$LOG" 2>&1 &
+	# then Bluetooth off again: muOS's connect runs `rfkill unblock all` (WiFi audit, 2026-11-30)
+	( /opt/muos/script/system/network.sh connect >> "$LOG" 2>&1
+	  for _r in /sys/class/rfkill/rfkill*; do [ "$(cat "$_r/type" 2>/dev/null)" = bluetooth ] && echo 0 > "$_r/state" 2>/dev/null; done ) &
 else
 	# Bare OS layer: wpa_supplicant directly. The module is already loaded by rcS when
 	# wifi.txt exists, so the interface should be present; wait briefly rather than assume.
@@ -43,7 +45,7 @@ else
 	{ echo "ctrl_interface=/var/run/wpa_supplicant"
 	  echo "network={"
 	  echo "	ssid=\"$_ssid\""
-	  echo "	psk=\"$_psk\""
+	  if [ -n "$_psk" ]; then echo "	psk=\"$_psk\""; else echo "	key_mgmt=NONE"; fi   # empty password: open network
 	  echo "}"; } > "$_conf"
 	chmod 600 "$_conf"
 	wpa_supplicant -B -i wlan0 -c "$_conf" >> "$LOG" 2>&1

@@ -24,7 +24,10 @@ before() {
 	# keepalive.sh (muOS's own rtw_power_mgnt=0 idle-drop fix) pings on a timer and dhcpcd holds a
 	# lease timer; both are started BY net.sh connect, so tearing down wpa_supplicant alone left two
 	# processes waking the box and racing the reconnect below.
-	killall -q keepalive.sh 2>/dev/null || true
+	# by command line, as Settings does: a script, and this killall's -q flag is not certain on every busybox
+	for c in /proc/[0-9]*/cmdline; do
+		case "$(tr '\0' ' ' < "$c" 2>/dev/null || true)" in *keepalive.sh*) p=${c#/proc/}; kill "${p%/cmdline}" 2>/dev/null || true ;; esac
+	done
 	killall -9 wpa_supplicant dhcpcd 2>/dev/null || true
 	ifconfig wlan0 down 2>/dev/null || true
 }
@@ -42,6 +45,10 @@ after() {
 	if [ -n "$wpa_running" ]; then
 		if [ -x /opt/muos/script/system/network.sh ]; then
 			/opt/muos/script/system/network.sh connect >/dev/null 2>&1 || true
+			# its `rfkill unblock all` lifted the Bluetooth block (WiFi audit, 2026-11-30)
+			for r in /sys/class/rfkill/rfkill*; do
+				if [ "$(cat "$r/type" 2>/dev/null || true)" = bluetooth ]; then echo 0 > "$r/state" 2>/dev/null || true; fi
+			done
 		elif [ -f /etc/wpa_supplicant.conf ]; then
 			# Fallback only if the donor script is missing (it is not, on our image).
 			ifconfig wlan0 up 2>/dev/null || true

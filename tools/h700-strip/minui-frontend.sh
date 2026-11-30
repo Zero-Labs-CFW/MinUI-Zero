@@ -278,9 +278,11 @@ done
 
 # Bluetooth radio off, by rfkill type (same as TrimUI boot.sh). The image already strips the Bluetooth
 # stack (libbluetooth), but nothing blocked the radio itself; Bluetooth is never supported (Dan, 2026-10-05).
-for _r in /sys/class/rfkill/rfkill*; do
+# bt_off again after every muOS connect: its TRY_CONNECT runs `rfkill unblock all`, which undid this (WiFi audit, 2026-11-30)
+bt_off() { for _r in /sys/class/rfkill/rfkill*; do
 	[ "$(cat "$_r/type" 2>/dev/null)" = "bluetooth" ] && echo 0 > "$_r/state" 2>/dev/null
-done
+done; }
+bt_off
 echo "rfkill: $(for _r in /sys/class/rfkill/rfkill*; do printf '%s=%s ' "$(cat "$_r/type" 2>/dev/null)" "$(cat "$_r/state" 2>/dev/null)"; done)" >> "$LOG"
 
 # WiFi + SSH bring-up. Credentials are USER-SUPPLIED (never baked into the image): the MinUI
@@ -306,14 +308,15 @@ WIFI_TXT=/mnt/mmc/wifi.txt
 ( # quiet window (boot speed, 2026-11-05): on a menu-first boot the driver load (2.7 MB from the card) waits until the
   # menu is on screen (platform.c drops /run/zero-menu-frame), 3 s at most
   [ -e /run/zero-early ] && { _qw=0; until [ -e /run/zero-menu-frame ] || [ $_qw -ge 300 ]; do sleep 0.01; _qw=$((_qw + 1)); done; }
-  if [ -f "$WIFI_TXT" ] && [ "$(sh "$SYSTEM_PATH/bin/board" radio 2>/dev/null)" != none ]; then
+  if { [ -f "$WIFI_TXT" ] || [ -f "$WIFI_TXT.off" ]; } && [ "$(sh "$SYSTEM_PATH/bin/board" radio 2>/dev/null)" != none ] &&
+	[ -f /opt/muos/script/var/func.sh ]; then
 	# wifi.txt: "SSID:password" per line, '#' comments; first network wins. Creds are written to muOS's
 	# config at RUNTIME (never baked into the image — the build wipes them) and consumed by net.sh
 	# connect below. SSID must be BROADCAST: muOS's scan-based SSID_PRESENT + password.sh (normal-length
 	# passphrase) don't set scan_ssid, so a hidden SSID fails here exactly as it would on stock muOS.
 	_line=$(tr -d '\r' < "$WIFI_TXT" | sed "1s/^$(printf '\357\273\277')//;/^#/d;/^[[:space:]]*\$/d" | head -1)
 	_ssid=${_line%%:*}; _psk=${_line#*:}
-	if [ -n "$_ssid" ] && [ "$_ssid" != "$_line" ] && [ -f /opt/muos/script/var/func.sh ]; then
+	if [ -f "$WIFI_TXT" ] && [ -n "$_ssid" ] && [ "$_ssid" != "$_line" ]; then
 		# sub-subshell so whatever func.sh defines/sets stays contained (never touches the SSH block)
 		( . /opt/muos/script/var/func.sh
 		  SET_VAR "config" "network/ssid"   "$_ssid"
@@ -325,35 +328,40 @@ WIFI_TXT=/mnt/mmc/wifi.txt
 		  SET_VAR "config" "settings/network/wait_timer" "10"
 		  SET_VAR "config" "settings/network/monitor"    "1" )
 		# muOS's own proven bring-up: driver load + scan + wpa_passphrase + dhcp + validate + keepalive.
-		/opt/muos/script/system/network.sh connect >> "$LOG" 2>&1 &
-		# RECONNECT MONITOR: the boot-time connect is ONE-SHOT — net.sh exits for good after its 3
-		# retries, so one bad roll (SDIO/scan race on early boot; the known line-67 IAID error) left
-		# the device offline until the next reboot (seen live 2026-08-10). While wifi.txt is present,
-		# re-run the whole proven connect whenever wlan0 has no IPv4 on two checks in a row (~90s
-		# cadence; a connect takes ~30s, so checks never overlap a run in progress).
-		# NO CHIP: three re-runs in a row that each end with the driver loaded and no card answering on SDIO
-		# (bin/board radio = missing, the RG35XX 2024 on the Plus row) stop the monitor for this boot, ~4.5 minutes
-		# in. Counted per completed re-run, not per check, so a Plus with a transient RTL failure still gets three
-		# full unload/load attempts, as muOS's own RELOAD_NETWORK gives it (Codex review 2026-11-04).
-		( _down=0; _miss=0
-		  while : ; do
-			sleep 45
-			[ -f "$WIFI_TXT" ] || continue
-			if ip -4 -o addr show wlan0 2>/dev/null | grep -q inet; then _down=0; _miss=0; continue; fi
-			_down=$((_down+1))
-			if [ $_down -ge 2 ]; then
-				trim_log
-				echo "wifi monitor: offline, re-running connect" >> "$LOG"
-				/opt/muos/script/system/network.sh connect >> "$LOG" 2>&1
-				_down=0
-				if [ "$(sh "$SYSTEM_PATH/bin/board" radio 2>/dev/null)" = missing ]; then _miss=$((_miss+1)); else _miss=0; fi
-				if [ $_miss -ge 3 ]; then
-					echo "wifi monitor: no WiFi chip answered on SDIO after 3 connects, stopping until reboot" >> "$LOG"
-					break
-				fi
-			fi
-		  done ) &
+		( /opt/muos/script/system/network.sh connect >> "$LOG" 2>&1; bt_off ) &
 	fi
+	# RECONNECT MONITOR: the boot-time connect is ONE-SHOT — net.sh exits for good after its 3
+	# retries, so one bad roll (SDIO/scan race on early boot; the known line-67 IAID error) left
+	# the device offline until the next reboot (seen live 2026-08-10). While wifi.txt is present,
+	# re-run the whole proven connect whenever wlan0 has no IPv4 on two checks in a row (~90s
+	# cadence; a connect takes ~30s, so checks never overlap a run in progress).
+	# NO CHIP: three re-runs in a row that each end with the driver loaded and no card answering on SDIO
+	# (bin/board radio = missing, the RG35XX 2024 on the Plus row) stop the monitor for this boot, ~4.5 minutes
+	# in. Counted per completed re-run, not per check, so a Plus with a transient RTL failure still gets three
+	# full unload/load attempts, as muOS's own RELOAD_NETWORK gives it (Codex review 2026-11-04).
+	# Runs on a wifi.txt.off boot too (idle while off), so WiFi turned On in Settings later is kept up as well; it
+	# was one-shot before (WiFi audit, 2026-11-30). An address with the station no longer associated (iw link)
+	# counts as offline: muOS keepalive.sh exits at once when DHCP gave no nameserver, so nothing else noticed.
+	( _down=0; _miss=0
+	  while : ; do
+		sleep 45
+		[ -f "$WIFI_TXT" ] || { _down=0; continue; } # turned On later: Settings' own connect runs first
+		if ip -4 -o addr show wlan0 2>/dev/null | grep -q inet &&
+			! iw dev wlan0 link 2>/dev/null | grep -q '^Not connected'; then _down=0; _miss=0; continue; fi
+		_down=$((_down+1))
+		if [ $_down -ge 2 ]; then
+			trim_log
+			echo "wifi monitor: offline, re-running connect" >> "$LOG"
+			/opt/muos/script/system/network.sh connect >> "$LOG" 2>&1
+			bt_off
+			_down=0
+			if [ "$(sh "$SYSTEM_PATH/bin/board" radio 2>/dev/null)" = missing ]; then _miss=$((_miss+1)); else _miss=0; fi
+			if [ $_miss -ge 3 ]; then
+				echo "wifi monitor: no WiFi chip answered on SDIO after 3 connects, stopping until reboot" >> "$LOG"
+				break
+			fi
+		fi
+	  done ) &
   fi
   # SSH via dropbear (we ship dropbearmulti, ~250KB; muOS's 32MB openssh is stripped). Key-auth
   # only, reading /root/.ssh/authorized_keys: every dropbear start below passes -s (no password
@@ -392,6 +400,9 @@ WIFI_TXT=/mnt/mmc/wifi.txt
     # And only with wifi.txt: this image has no USB networking (muOS usb_function=0), so without WiFi
     # nobody can reach SSH and staying awake would be pure drain. Dev cards need neither: devmode arms
     # the same flag in C (api.c PWR_init).
+    # /tmp/stay_awake.wifi: SSH wants WiFi awake, so Settings > WiFi Off lifts stay-awake and On re-arms it (Off kept
+    # the device from sleeping until reboot; WiFi audit, 2026-11-30). Armed on a wifi.txt.off boot too, for a later On.
+    touch /tmp/stay_awake.wifi 2>/dev/null
     [ -f "$WIFI_TXT" ] && touch /tmp/stay_awake 2>/dev/null
   fi
   # DEVMODE-ONLY ssh hardening (2026-08-10, after a night of dropped sessions). Two failure modes:
@@ -405,7 +416,7 @@ WIFI_TXT=/mnt/mmc/wifi.txt
   if devmode && [ -x "$DBM" ]; then
     ( while : ; do
         _gw=$(ip route 2>/dev/null | awk '/default/{print $3; exit}')
-        ping -c1 -W2 "${_gw:-192.168.1.1}" >/dev/null 2>&1
+        [ -n "$_gw" ] && ping -c1 -W2 "$_gw" >/dev/null 2>&1   # no route, no ping: a guessed 192.168.1.1 warmed nothing
         sleep 10
       done ) &
     # watchdog needs busybox nc for the banner probe; without it, a probe that can never succeed
