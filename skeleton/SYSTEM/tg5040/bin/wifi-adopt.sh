@@ -14,6 +14,9 @@ SD="${SDCARD_PATH:?}"
 SHARED="${SHARED_USERDATA_PATH:?}"
 
 [ -f "$SD/wifi.txt" ] || [ -f "$SD/wifi.txt.off" ] && exit 0
+# wifi.derived: the pair came FROM a wifi.txt that is gone now, so the user deleted it to turn WiFi off. Writing it back
+# (password and all) undid that at every boot (WiFi audit, 2026-11-30); MinUI.pak drops the pair instead.
+[ -f "$SHARED/wifi.derived" ] && exit 0
 [ -f "$SD/devmode" ] || [ -f "$SD/devmode.txt" ] || [ -f "$SHARED/enable-ssh" ] || exit 0
 
 ssid=; psk=

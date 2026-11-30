@@ -18,5 +18,5 @@ mkdir -p "$SHARED"
 # or run (same as MinUI.pak/launch.sh's write)
 _q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 printf 'SSID=%s\nPSK=%s\n' "$(_q "$_ssid")" "$(_q "$_psk")" > "$SHARED/wifi.conf"
-touch "$SHARED/enable-ssh"
+touch "$SHARED/enable-ssh" "$SHARED/wifi.derived" # wifi.derived: see bin/wifi-adopt.sh
 exec sh "$SYS/bin/dev-net.sh"
