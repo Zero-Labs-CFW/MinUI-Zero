@@ -70,6 +70,8 @@ after() {
 	SD=/mnt/SDCARD
 	if [ ! -f "$SD/wifi.txt" ] && [ ! -f "$SD/devmode" ] && [ ! -f "$SD/devmode.txt" ] &&
 		{ [ ! -f "$SD/.userdata/shared/enable-ssh" ] || [ -f "$SD/wifi.txt.off" ]; }; then wpa_running=; fi
+	# and WiFi toggled Off, on a dev card too (the test dev-net.sh and net-keeper.sh use; Fable review)
+	if [ -f "$SD/wifi.txt.off" ] && [ ! -f "$SD/wifi.txt" ]; then wpa_running=; fi
 
 	if [ -n "$wpa_running" ]; then
 		>&2 echo "Starting wpa_supplicant..."

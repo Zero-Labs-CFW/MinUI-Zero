@@ -217,7 +217,7 @@ WIFI_TXT="$SDCARD_PATH/wifi.txt"
 					for _c in /proc/[0-9]*/comm; do
 						read -r _n < "$_c" 2>/dev/null && [ "$_n" = udhcpc ] && { _k=${_c#/proc/}; kill "${_k%/comm}" 2>/dev/null; }
 					done
-					udhcpc -i wlan0 -b -q >> "$LOG" 2>&1
+					udhcpc -i wlan0 -b >> "$LOG" 2>&1 # no -q: stays and renews the lease (Fable review)
 				fi
 				_down=0
 			fi

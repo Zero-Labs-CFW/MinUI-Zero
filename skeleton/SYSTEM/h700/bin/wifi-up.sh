@@ -48,7 +48,13 @@ else
 	  if [ -n "$_psk" ]; then echo "	psk=\"$_psk\""; else echo "	key_mgmt=NONE"; fi   # empty password: open network
 	  echo "}"; } > "$_conf"
 	chmod 600 "$_conf"
+	# one supplicant and one client: Off cannot always stop them here, so On started a second of each (Fable review).
+	# By comm: this rootfs has no pidof.
+	for _c in /proc/[0-9]*/comm; do
+		read -r _n < "$_c" 2>/dev/null || continue
+		case "$_n" in wpa_supplicant|udhcpc) _k=${_c#/proc/}; kill "${_k%/comm}" 2>/dev/null ;; esac
+	done
 	wpa_supplicant -B -i wlan0 -c "$_conf" >> "$LOG" 2>&1
-	# udhcpc, not dhcpcd: busybox provides it and it is already in the rootfs.
-	udhcpc -i wlan0 -b -q >> "$LOG" 2>&1 &
+	# udhcpc, not dhcpcd: busybox provides it and it is already in the rootfs. No -q: it stays and renews the lease.
+	udhcpc -i wlan0 -b >> "$LOG" 2>&1 &
 fi

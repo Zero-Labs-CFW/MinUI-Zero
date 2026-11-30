@@ -280,7 +280,7 @@ done
 # stack (libbluetooth), but nothing blocked the radio itself; Bluetooth is never supported (Dan, 2026-10-05).
 # bt_off again after every muOS connect: its TRY_CONNECT runs `rfkill unblock all`, which undid this (WiFi audit, 2026-11-30)
 bt_off() { for _r in /sys/class/rfkill/rfkill*; do
-	[ "$(cat "$_r/type" 2>/dev/null)" = "bluetooth" ] && echo 0 > "$_r/state" 2>/dev/null
+	[ "$(cat "$_r/type" 2>/dev/null)" = "bluetooth" ] && [ "$(cat "$_r/state" 2>/dev/null)" != 0 ] && echo 0 > "$_r/state" 2>/dev/null
 done; }
 bt_off
 echo "rfkill: $(for _r in /sys/class/rfkill/rfkill*; do printf '%s=%s ' "$(cat "$_r/type" 2>/dev/null)" "$(cat "$_r/state" 2>/dev/null)"; done)" >> "$LOG"
@@ -347,11 +347,19 @@ WIFI_TXT=/mnt/mmc/wifi.txt
 		sleep 45
 		[ -f "$WIFI_TXT" ] || { _down=0; continue; } # turned On later: Settings' own connect runs first
 		if ip -4 -o addr show wlan0 2>/dev/null | grep -q inet &&
-			! iw dev wlan0 link 2>/dev/null | grep -q '^Not connected'; then _down=0; _miss=0; continue; fi
+			! iw dev wlan0 link 2>/dev/null | grep -q '^Not connected'; then
+			bt_off # keepalive.sh's own reconnect runs `rfkill unblock all` too (Fable review); writes only if unblocked
+			_down=0; _miss=0; continue
+		fi
 		_down=$((_down+1))
 		if [ $_down -ge 2 ]; then
 			trim_log
 			echo "wifi monitor: offline, re-running connect" >> "$LOG"
+			# stop keepalive.sh first: its own disconnect (driver unload) landed mid-connect, and every connect starts
+			# a new one without stopping the old (Fable review). By command line: a script.
+			for _c in /proc/[0-9]*/cmdline; do
+				case "$(tr '\0' ' ' < "$_c" 2>/dev/null)" in *keepalive.sh*) _k=${_c#/proc/}; kill "${_k%/cmdline}" 2>/dev/null || : ;; esac
+			done
 			/opt/muos/script/system/network.sh connect >> "$LOG" 2>&1
 			bt_off
 			_down=0

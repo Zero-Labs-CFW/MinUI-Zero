@@ -66,14 +66,24 @@ wifi_off() {
 	# A bring-up still running (boot, a game exit, a quick On then Off) checked the toggle before this and would start
 	# the radio again behind Off, so stop those first too (WiFi audit, 2026-11-30). TrimUI's delayed post-game restore
 	# waits on /tmp/wifi-restore-pending.
+	# TrimUI's net-keeper.sh restarts WiFi on a lost link; On runs dev-net.sh again, which starts a new one (Fable review).
 	rm -f /tmp/wifi-restore-pending
 	for c in /proc/[0-9]*/cmdline; do
-		case "$(tr '\0' ' ' < "$c" 2>/dev/null)" in *keepalive.sh*|*bin/dev-net.sh*|*bin/wifi-up.sh*|*system/network.sh\ connect*)
+		case "$(tr '\0' ' ' < "$c" 2>/dev/null)" in *keepalive.sh*|*net-keeper.sh*|*bin/dev-net.sh*|*bin/wifi-up.sh*|*system/network.sh\ connect*)
 			p=${c#/proc/}; kill "${p%/cmdline}" 2>/dev/null ;; esac
 	done
-	for p in $(pidof wpa_supplicant udhcpc dhcpcd 2>/dev/null); do kill "$p" 2>/dev/null; done
+	# by comm, not pidof: the Anbernic own rootfs has no pidof, so its clients outlived Off (Fable review)
+	for c in /proc/[0-9]*/comm; do
+		read -r n < "$c" 2>/dev/null || continue
+		case "$n" in wpa_supplicant|udhcpc|dhcpcd) p=${c#/proc/}; kill "${p%/comm}" 2>/dev/null ;; esac
+	done
 	ifconfig wlan0 down 2>/dev/null
 	command -v rfkill >/dev/null 2>&1 && rfkill block wifi 2>/dev/null
+	# Bluetooth too: muOS's connect runs `rfkill unblock all`, and an Off that cut it short left Bluetooth on (Fable
+	# review). Through sysfs, which every platform has. Zero never uses Bluetooth.
+	for r in /sys/class/rfkill/rfkill*; do
+		[ "$(cat "$r/type" 2>/dev/null)" = bluetooth ] && echo 0 > "$r/state" 2>/dev/null
+	done
 	# Miyoo: the PMIC can cut the radio's power rail entirely (guarded no-op elsewhere)
 	[ -x /customer/app/axp_test ] && /customer/app/axp_test wifioff >/dev/null 2>&1
 	# Stay-awake that WiFi armed for SSH (/tmp/stay_awake.wifi) goes with it: nobody can reach SSH now, and it blocked
