@@ -36,7 +36,7 @@ wifi_state() { # prints: up <ip> | joined | down
 		echo "down"
 	fi
 }
-wifi_ssid() { sed '/^#/d;/^[[:space:]]*$/d' "$1" | head -1 | cut -d: -f1; }
+wifi_ssid() { tr -d '\r' < "$1" | sed "1s/^$(printf '\357\273\277')//;/^#/d;/^[[:space:]]*\$/d" | head -1 | cut -d: -f1; }
 # Anbernic boards without a radio (bin/board radio; empty on the platforms that have no bin/board): none = no row,
 # missing = the driver loaded and no chip answered (the RG35XX 2024), said in the row so Off stays reachable
 RADIO=$(sh "$SYSTEM_PATH/bin/board" radio 2>/dev/null)
@@ -60,7 +60,13 @@ wifi_off() {
 	mv "$WTXT" "$WOFF"; sync
 	# take the radio down NOW, not just at next boot
 	# by pid: the Brick's busybox killall does nothing to applets, so udhcpc kept running (audit 2026-09-23)
-	for p in $(pidof wpa_supplicant udhcpc 2>/dev/null); do kill "$p" 2>/dev/null; done
+	# Anbernic: muOS's connect also starts keepalive.sh (it reconnects on a failed ping) and dhcpcd, as
+	# bin/suspend notes; both outlived Off (WiFi audit, 2026-11-30). keepalive first, so it cannot reconnect.
+	# A script, so match its command line. Nothing matches elsewhere.
+	for c in /proc/[0-9]*/cmdline; do
+		case "$(tr '\0' ' ' < "$c" 2>/dev/null)" in *keepalive.sh*) p=${c#/proc/}; kill "${p%/cmdline}" 2>/dev/null ;; esac
+	done
+	for p in $(pidof wpa_supplicant udhcpc dhcpcd 2>/dev/null); do kill "$p" 2>/dev/null; done
 	ifconfig wlan0 down 2>/dev/null
 	command -v rfkill >/dev/null 2>&1 && rfkill block wifi 2>/dev/null
 	# Miyoo: the PMIC can cut the radio's power rail entirely (guarded no-op elsewhere)
