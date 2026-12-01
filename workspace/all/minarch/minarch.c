@@ -6270,6 +6270,8 @@ static void Menu_loop(void) {
 		PWR_update(&dirty, &show_setting, Menu_beforeSleep, Menu_afterSleep);
 		
 		if (dirty) {
+			// opt-in trace: the selected in-game menu item, so a test driver can confirm it before it presses A
+			if (zero_trace_on()) putInt("/tmp/zero-trace-masel", show_menu ? selected : -1);
 			uint32_t _mt0 = SDL_GetTicks(); // menutrace: cost of one menu redraw, ZERO_FLIP_TRACE-gated below
 			GFX_clear(screen);
 			
@@ -6484,6 +6486,7 @@ static void Menu_loop(void) {
 	menu.bitmap = NULL;
 	SDL_FreeSurface(backing);
 	PWR_disableAutosleep();
+	if (zero_trace_on()) unlink("/tmp/zero-trace-masel");
 }
 
 // TODO: move to PWR_*?
