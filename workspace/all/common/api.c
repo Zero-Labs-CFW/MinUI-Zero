@@ -328,8 +328,6 @@ static uint32_t SND_lastBatchMs(void); // last producer write, for the menu/paus
 static uint32_t gfx_flip_wait_us_store; // defined below GFX_flip via alias
 #define gfx_flip_wait_us gfx_flip_wait_us_store
 static int gfx_drop_active = 0; // presentation-drop state (game path only); menu flips clear it
-static int gfx_game_dropped = 0; // the last GFX_flipGame skipped its present
-int GFX_lastGameDropped(void) { return gfx_game_dropped; }
 static int gfx_drop_enabled = 0;
 void GFX_setPresentationDrop(int enabled) {
 	gfx_drop_enabled = enabled;
@@ -364,15 +362,14 @@ void GFX_takeFrameMax(uint32_t* work_us, uint32_t* flip_us) {
 	if (flip_us) *flip_us = gfx_max_flip_us;
 	gfx_max_work_us = gfx_max_flip_us = 0;
 }
-void GFX_flipGame(SDL_Surface* screen) {
-	gfx_game_dropped = 0;
+int GFX_flipGame(SDL_Surface* screen) {
 	// GAME-RUN-LOOP present: the ONLY path where presentation-drop may skip.
 	// Catch-up was measured on PS1, but Supafaust's healthy queue also crosses the
 	// PS1-tuned 50% threshold in steady state. Never drop another system's frames.
 	if (!gfx_drop_enabled) {
 		GFX_flip(screen);
 		GFX_markFrameSlot();
-		return;
+		return 1;
 	}
 	//
 	// PRESENTATION-DROP CATCH-UP (task #13 phase 1 — "presentation-drop catch-up").
@@ -417,8 +414,7 @@ void GFX_flipGame(SDL_Surface* screen) {
 		// here is frame_work_us via GFX_getFrameWorkUs (closed above) for its p95 sink
 		// gate, alongside minarch's generation-rate slip detector (D24).
 		gfx_flip_wait_us = 0;
-		gfx_game_dropped = 1;
-		return;
+		return 0;
 	}
 	drop_streak = 0;
 
@@ -426,6 +422,7 @@ void GFX_flipGame(SDL_Surface* screen) {
 	GFX_flip(screen);
 	gfx_drop_active = was_drop; // GFX_flip clears it for UI presents; game path keeps hysteresis
 	GFX_markFrameSlot();
+	return 1;
 }
 
 // Frame-slot pacer for skipped presents. A real present waits for vsync; a skipped one used to

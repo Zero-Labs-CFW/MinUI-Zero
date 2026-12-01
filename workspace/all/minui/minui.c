@@ -1407,7 +1407,7 @@ static void closeDirectory(void) {
 }
 
 static void Entry_open(Entry* self) {
-	zero_trace("ui.open"); // the press, before recents/last-path writes
+	if (self->type!=ENTRY_DIR) zero_trace("ui.open"); // the launch press, before recents/last-path writes
 	recent_alias = self->name;  // yiiikes
 	if (self->type==ENTRY_ROM) {
 		char *last = NULL;
@@ -1919,7 +1919,7 @@ int main (int argc, char *argv[]) {
 		
 		if (dirty) {
 			// opt-in trace: the selected entry, so a test driver can confirm where it is before it presses A
-			if (zero_trace_on()) putFile("/tmp/zero-trace-sel", total>0 ? ((Entry*)top->entries->items[top->selected])->path : top->path);
+			if (zero_trace_on() && !quit) putFile("/tmp/zero-trace-sel", total>0 ? ((Entry*)top->entries->items[top->selected])->path : top->path);
 			GFX_clear(screen);
 			
 			int ox;
@@ -2147,13 +2147,13 @@ int main (int argc, char *argv[]) {
 			}
 
 			GFX_flip(screen);
-			{ static int ui_first = 1; if (ui_first) { ui_first = 0; UIMARK("first_frame"); menu_presented = 1;
+			if (!menu_presented) { menu_presented = 1; UIMARK("first_frame");
 #ifdef HAS_MENU_PRESENTED
 				PLAT_menuPresented(); // tg5040: GLES-present marker for the Zero kernel's health check
 #endif
 				// now that the heavy lifting is done, take a load off. After the first frame, not before it: the
 				// menu clock caps the whole cluster, so it slowed the first draw and every boot job beside it.
-				PWR_setCPUSpeed(CPU_SPEED_MENU); } }
+				PWR_setCPUSpeed(CPU_SPEED_MENU); }
 			dirty = 0;
 		}
 		else GFX_sync();

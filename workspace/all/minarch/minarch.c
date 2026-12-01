@@ -4357,12 +4357,12 @@ static void present_frame(const void *data, unsigned width, unsigned height, siz
 		if (never_skip) GFX_flip(screen);
 		else {
 			GFX_setFrameSlotPeriod(unpresented_pace_period_us());
-			GFX_flipGame(screen);
-			shown = !GFX_lastGameDropped();
+			shown = GFX_flipGame(screen);
 		}
 	}
-	// not on do_flip=0 (the legacy mailbox thread flips later, elsewhere) or a dropped present
-	if (shown) trace_first_frames(renderer.src, width, height, downsample ? width * 2 : pitch);
+	// not on do_flip=0 (the legacy mailbox thread flips later, elsewhere), a dropped present, or an
+	// in-game menu repaint of the paused frame
+	if (shown && !show_menu) trace_first_frames(renderer.src, width, height, downsample ? width * 2 : pitch);
 }
 
 static void video_refresh_callback_main(const void *data, unsigned width, unsigned height, size_t pitch) {
@@ -6258,7 +6258,7 @@ static void Menu_loop(void) {
 				}
 				break;
 				case ITEM_QUIT:
-					zero_trace("ma.quit_selected");
+					zero_trace("ma.quit_selected"); // Menu > Quit only (the test driver's exit path); other exits have just ma.loop_exit
 					status = STATUS_QUIT;
 					show_menu = 0;
 					quit = 1; // TODO: tmp?
