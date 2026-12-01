@@ -190,6 +190,7 @@ int main (int argc, char *argv[]) {
 	uint32_t input;
 	uint32_t val;
 	uint32_t menu_pressed = 0;
+	uint32_t mode_pressed = 0; // MENU alone (CODE_MENU2), = BTN_MENU in PWR_update; menu_pressed also has SELECT/START
 	
 	uint32_t up_pressed = 0;
 	uint32_t up_just_pressed = 0;
@@ -269,6 +270,7 @@ int main (int argc, char *argv[]) {
 					// evidence of the gap -- then drop the stale event. Fresh events later in this
 					// same batch still register normally against the cleared state.
 					menu_pressed = 0;
+					mode_pressed = 0;
 					up_pressed = up_just_pressed = 0;
 					down_pressed = down_just_pressed = 0;
 					up_repeat_at = 0;
@@ -298,7 +300,7 @@ int main (int argc, char *argv[]) {
 						// MENU+F1/F2 stays free: MENU gates each step, never the hold, so pressing
 						// or releasing MENU mid-hold matches the slider check in PWR_update
 						if (menu_is_up()) {
-							if (!menu_pressed) brightness_step(dir);
+							if (!mode_pressed) brightness_step(dir);
 							fkey_dir = dir;
 							fkey_repeat_at = now + 300;
 						}
@@ -311,6 +313,7 @@ int main (int argc, char *argv[]) {
 					case CODE_MENU1:
 					case CODE_MENU2:
 						menu_pressed = val;
+						if (ev.code==CODE_MENU2) mode_pressed = val;
 					break;
 					break;
 					case CODE_PLUS:
@@ -359,7 +362,7 @@ int main (int argc, char *argv[]) {
 
 		if (fkey_dir && now>=fkey_repeat_at) {
 			if (!menu_is_up()) fkey_dir = 0; // the menu launched something mid-hold
-			else if (!menu_pressed) brightness_step(fkey_dir);
+			else if (!mode_pressed) brightness_step(fkey_dir);
 			fkey_repeat_at = now + 100; // re-based, not +=: a hold across sleep must not burst on wake
 		}
 	}
