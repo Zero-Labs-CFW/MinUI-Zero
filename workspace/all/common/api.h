@@ -165,6 +165,7 @@ int GFX_hdmiChanged(void);
 void GFX_startFrame(void);
 void GFX_flip(SDL_Surface* screen); // menu/UI/single-shot presents: never skippable (invisible-menu fix 2026-07-13)
 void GFX_flipGame(SDL_Surface* screen); // game run loop ONLY: presentation-drop catch-up may skip this present
+int GFX_lastGameDropped(void); // 1 if the last GFX_flipGame skipped its present
 void GFX_setPresentationDrop(int enabled); // measured PS1 audio protection; disabled for other systems
 SDL_Surface* PLAT_captureRendererToSurface(void); // devmode screenshot: read the live renderer to a surface (weak fallback: NULL)
 void GFX_maybeScreenshot(void); // devmode-gated: on L2+R2+SELECT (offline, no wifi icon) or the /tmp/take_screenshot trigger, save a PNG of the live renderer to Screenshots/. Called from GFX_flip + GFX_sync so it reaches every UI, dialog, and Tool.

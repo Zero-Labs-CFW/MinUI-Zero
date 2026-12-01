@@ -1150,6 +1150,8 @@ static void queueNext(char* cmd) {
 	// Leave the menu on screen; the game's first frame replaces it.
 	putFile("/tmp/next", cmd);
 	zero_trace("ui.next_queued");
+	// the selection belongs to this menu process; the next one writes its own on its first draw
+	if (zero_trace_on()) unlink("/tmp/zero-trace-sel");
 	quit = 1;
 }
 
@@ -1405,6 +1407,7 @@ static void closeDirectory(void) {
 }
 
 static void Entry_open(Entry* self) {
+	zero_trace("ui.open"); // the press, before recents/last-path writes
 	recent_alias = self->name;  // yiiikes
 	if (self->type==ENTRY_ROM) {
 		char *last = NULL;

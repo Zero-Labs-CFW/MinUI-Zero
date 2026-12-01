@@ -4106,8 +4106,8 @@ static void pace_unpresented_frame(void) {
 // Opt-in trace (zero_trace): the first frame on screen, and the first that is not one solid color,
 // i.e. when the game first shows something. Detection only: it measures whether fast-forwarding to
 // the first real frame (issue #7) would save anything. Called after the flip, so the marks are the
-// present, not the hand-off (with thread_video the flip happens elsewhere; it starts off, so launch
-// frames take the serial path). The 16x12 sample grid can miss a tiny logo on a solid background,
+// present, not the hand-off; frames that were not shown (a dropped present, or thread_video, whose
+// flip happens elsewhere; it starts off, so launch frames take the serial path) are not counted. The 16x12 sample grid can miss a tiny logo on a solid background,
 // which would push first_real later. px is RGB565.
 static void trace_first_frames(const void* px, unsigned w, unsigned h, size_t pitch) {
 	static int presented = 0, real = 0;
@@ -4344,6 +4344,7 @@ static void present_frame(const void *data, unsigned width, unsigned height, siz
 	}
 #endif
 	GFX_blitRenderer(&renderer);
+	int shown = do_flip; // for the trace: did this frame reach the screen here
 	if (do_flip) {
 		// Route the present by context (v1.3.1 GFX_flip/GFX_flipGame split): a serial game-loop
 		// present may skip under presentation-drop catch-up (GFX_flipGame); a menu redraw (Menu_loop
@@ -4357,9 +4358,11 @@ static void present_frame(const void *data, unsigned width, unsigned height, siz
 		else {
 			GFX_setFrameSlotPeriod(unpresented_pace_period_us());
 			GFX_flipGame(screen);
+			shown = !GFX_lastGameDropped();
 		}
 	}
-	trace_first_frames(renderer.src, width, height, downsample ? width * 2 : pitch);
+	// not on do_flip=0 (the legacy mailbox thread flips later, elsewhere) or a dropped present
+	if (shown) trace_first_frames(renderer.src, width, height, downsample ? width * 2 : pitch);
 }
 
 static void video_refresh_callback_main(const void *data, unsigned width, unsigned height, size_t pitch) {
