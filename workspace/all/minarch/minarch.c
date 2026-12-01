@@ -1141,6 +1141,7 @@ typedef struct Option {
 	char* name; // desc
 	char* desc; // info, truncated
 	char* full; // info, longer but possibly still truncated
+	int wrap_pending; // desc/full still need GFX_wrapText (core options: done on first display, see Option_wrap)
 	char* var;
 	int default_value;
 	int value;
@@ -2396,6 +2397,15 @@ static const char* getOptionNameFromKey(const char* key, const char* name) {
 }
 
 // the following 3 functions always touch config.core, the rest can operate on arbitrary OptionLists
+// these magic numbers are more about chars per line than pixel width
+// so it's not going to be relative to the screen size, only the scale
+// what does that even mean?
+static void Option_wrap(Option* item) {
+	if (!item || !item->wrap_pending) return;
+	item->wrap_pending = 0;
+	GFX_wrapText(font.tiny, item->desc, SCALE1(240), 2); // TODO magic number!
+	GFX_wrapText(font.medium, item->full, SCALE1(240), 7); // TODO: magic number!
+}
 static void OptionList_init(const struct retro_core_option_definition *defs) {
 	LOG_info("OptionList_init\n");
 	int count;
@@ -2431,11 +2441,10 @@ static void OptionList_init(const struct retro_core_option_definition *defs) {
 				strncpy(item->full, item->desc, len);
 				// item->desc[len-1] = '\0';
 				
-				// these magic numbers are more about chars per line than pixel width 
-				// so it's not going to be relative to the screen size, only the scale
-				// what does that even mean?
-				GFX_wrapText(font.tiny, item->desc, SCALE1(240), 2); // TODO magic number!
-				GFX_wrapText(font.medium, item->full, SCALE1(240), 7); // TODO: magic number!
+				// Wrapped on first display (Option_wrap), not here: measuring every option's text with the
+				// font cost ~200 ms of every gambatte launch on the Brick (issue #7), for a menu most
+				// sessions never open.
+				item->wrap_pending = 1;
 			}
 		
 			for (count=0; def->values[count].value; count++);
@@ -5002,6 +5011,7 @@ static int OptionEmulator_optionChanged(MenuList* list, int i) {
 static int OptionEmulator_optionDetail(MenuList* list, int i) {
 	MenuItem* item = &list->items[i];
 	Option* option = OptionList_getOption(&config.core, item->key);
+	Option_wrap(option);
 	if (option->full) return Menu_message(option->full, (char*[]){ "B","BACK", NULL });
 	else return MENU_CALLBACK_NOP;
 }
@@ -5033,6 +5043,7 @@ static int OptionEmulator_openMenu(MenuList* list, int i) {
 		OptionEmulator_menu.items = calloc(config.core.enabled_count+1, sizeof(MenuItem));
 		for (int j=0; j<config.core.enabled_count; j++) {
 			Option* option = config.core.enabled_options[j];
+			Option_wrap(option);
 			MenuItem* item = &OptionEmulator_menu.items[j];
 			item->key = option->key;
 			item->name = option->name;
