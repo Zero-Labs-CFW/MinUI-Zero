@@ -573,6 +573,8 @@ NEXT_PATH="/tmp/next"
 # /tmp/zero-trace-on exists. Builtins only, so it costs no fork; /proc/uptime is CLOCK_BOOTTIME.
 # /proc/uptime has 10 ms resolution, so sh.* marks only bound spans to +-10 ms; time launch and
 # exit between C marks. tg5040 only: issue #7 is TrimUI, and other platforms get just the C marks.
+# A dev card can keep the trace on across reboots (the /tmp flag is gone by then): one file test.
+[ -f "$USERDATA_PATH/zero-trace-on" ] && : > /tmp/zero-trace-on
 ztrace() { [ -f /tmp/zero-trace-on ] || return 0; read _up _ < /proc/uptime; echo "sh.$1 $_up" >> /tmp/zero-trace.log; }
 touch "$EXEC_PATH" # tmpfs; a sync here would flush every filesystem for a file that never touches disk
 : > /tmp/zero-menu-start # builtin, tmpfs: zerokernel.sh re-arms our kernel only once the menu loop is reached
