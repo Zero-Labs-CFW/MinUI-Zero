@@ -1914,6 +1914,8 @@ int main (int argc, char *argv[]) {
 		if (quit && first_draw) break;
 		
 		if (dirty) {
+			// opt-in trace: the selected entry, so a test driver can confirm where it is before it presses A
+			if (zero_trace_on()) putFile("/tmp/zero-trace-sel", total>0 ? ((Entry*)top->entries->items[top->selected])->path : top->path);
 			GFX_clear(screen);
 			
 			int ox;
