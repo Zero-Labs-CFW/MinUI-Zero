@@ -2404,7 +2404,8 @@ static void Option_wrap(Option* item) {
 	if (!item || !item->wrap_pending) return;
 	item->wrap_pending = 0;
 	GFX_wrapText(font.tiny, item->desc, SCALE1(240), 2); // TODO magic number!
-	GFX_wrapText(font.medium, item->full, SCALE1(240), 7); // TODO: magic number!
+	// the full text: small font, every line kept (Menu_detail scrolls whatever does not fit)
+	GFX_wrapText(font.small, item->full, screen->w - SCALE1(PADDING * 6), 0);
 }
 static void OptionList_init(const struct retro_core_option_definition *defs) {
 	LOG_info("OptionList_init\n");
@@ -4937,6 +4938,68 @@ static int Menu_message(char* message, char** pairs) {
 	return MENU_CALLBACK_NOP; // TODO: this should probably be an arg
 }
 
+// An option's full help text. Small font so most of it fits on one screen; Up/Down scrolls the rest.
+static int Menu_detail(char* text, char** pairs) {
+	GFX_setMode(MODE_MAIN);
+	#define DETAIL_MAX_ROWS 64
+	char* rows[DETAIL_MAX_ROWS];
+	int count = 0;
+	rows[count++] = text;
+	for (char* c = text; *c && count < DETAIL_MAX_ROWS; c++) if (*c == '\n') rows[count++] = c + 1;
+	int line_h = SCALE1(16);
+	SDL_Rect box = { 0, SCALE1(PADDING + PILL_SIZE / 2), screen->w, screen->h - SCALE1(PADDING * 2 + PILL_SIZE + PILL_SIZE / 2) };
+	int visible = box.h / line_h;
+	if (visible < 1) visible = 1;
+	int max_top = count > visible ? count - visible : 0;
+	int top = 0;
+	int dirty = 1;
+	while (1) {
+		GFX_startFrame();
+		PAD_poll();
+
+		if (PAD_justPressed(BTN_A) || PAD_justPressed(BTN_B)) break;
+		if (PAD_justRepeated(BTN_UP) && top > 0) { top -= 1; dirty = 1; }
+		else if (PAD_justRepeated(BTN_DOWN) && top < max_top) { top += 1; dirty = 1; }
+
+		PWR_update(&dirty, NULL, Menu_beforeSleep, Menu_afterSleep);
+
+		if (dirty) {
+			GFX_clear(screen);
+			int n = count - top < visible ? count - top : visible;
+			int y = box.y + (box.h - n * line_h) / 2;
+			char line[256];
+			for (int i = top; i < top + n; i++) {
+				char* nl = strchr(rows[i], '\n');
+				int len = nl ? (int)(nl - rows[i]) : (int)strlen(rows[i]);
+				if (len > (int)sizeof(line) - 1) len = sizeof(line) - 1;
+				memcpy(line, rows[i], len);
+				line[len] = '\0';
+				if (len) {
+					SDL_Surface* t = TTF_RenderUTF8_Blended(font.small, line, COLOR_WHITE);
+					if (t) {
+						SDL_BlitSurface(t, NULL, screen, &(SDL_Rect){ (screen->w - t->w) / 2, y });
+						SDL_FreeSurface(t);
+					}
+				}
+				y += line_h;
+			}
+			// same scroll arrows as the options list
+			int ax = (screen->w - SCALE1(24)) / 2;
+			int ay = SCALE1((PILL_SIZE - 4) / 2);
+			if (top > 0) GFX_blitAsset(ASSET_SCROLL_UP, NULL, screen, &(SDL_Rect){ ax, SCALE1(PADDING) + ay });
+			if (top < max_top) GFX_blitAsset(ASSET_SCROLL_DOWN, NULL, screen, &(SDL_Rect){ ax, screen->h - SCALE1(PADDING + PILL_SIZE + BUTTON_SIZE) + ay });
+			GFX_blitButtonGroup(pairs, 0, screen, 1);
+			GFX_flip(screen);
+			dirty = 0;
+		}
+		else GFX_sync();
+
+		hdmimon();
+	}
+	GFX_setMode(MODE_MENU);
+	return MENU_CALLBACK_NOP;
+}
+
 static int Menu_options(MenuList* list);
 
 static int MenuList_freeItems(MenuList* list, int i) {
@@ -5012,12 +5075,12 @@ static int OptionEmulator_optionDetail(MenuList* list, int i) {
 	MenuItem* item = &list->items[i];
 	Option* option = OptionList_getOption(&config.core, item->key);
 	Option_wrap(option);
-	if (option->full) return Menu_message(option->full, (char*[]){ "B","BACK", NULL });
+	if (option->full) return Menu_detail(option->full, (char*[]){ "B","BACK", NULL });
 	else return MENU_CALLBACK_NOP;
 }
 static MenuList OptionEmulator_menu = {
 	.type = MENU_FIXED,
-	.on_confirm = OptionEmulator_optionDetail, // TODO: this needs pagination to be truly useful
+	.on_confirm = OptionEmulator_optionDetail, // full help text; Menu_detail scrolls
 	.on_change = OptionEmulator_optionChanged,
 	.items = NULL,
 };
