@@ -4103,9 +4103,12 @@ static void pace_unpresented_frame(void) {
 	if (period) GFX_paceSkippedFrame(period);
 }
 
-// Opt-in trace (zero_trace): the first frame handed to the screen, and the first that is not one
-// solid color, i.e. when the game first shows something. Detection only: it measures whether
-// fast-forwarding to the first real frame (issue #7) would save anything. px is RGB565.
+// Opt-in trace (zero_trace): the first frame on screen, and the first that is not one solid color,
+// i.e. when the game first shows something. Detection only: it measures whether fast-forwarding to
+// the first real frame (issue #7) would save anything. Called after the flip, so the marks are the
+// present, not the hand-off (with thread_video the flip happens elsewhere; it starts off, so launch
+// frames take the serial path). The 16x12 sample grid can miss a tiny logo on a solid background,
+// which would push first_real later. px is RGB565.
 static void trace_first_frames(const void* px, unsigned w, unsigned h, size_t pitch) {
 	static int presented = 0, real = 0;
 	if (real || !zero_trace_on()) return;
@@ -4330,13 +4333,13 @@ static void present_frame(const void *data, unsigned width, unsigned height, siz
 	else {
 		renderer.src = (void*)data;
 	}
-	trace_first_frames(renderer.src, width, height, downsample ? width * 2 : pitch);
 	renderer.dst = screen->pixels;
 #ifdef ZERO_FRONTEND_THREADING_V2
 	if (zero_ftv2_depth2 && do_flip) {
 		// Depth-2 present is always the never-skip GFX_flip: this vsync is the pipeline pacer.
 		GFX_blitRenderer(&renderer);
 		GFX_flip(screen);
+		trace_first_frames(renderer.src, width, height, downsample ? width * 2 : pitch);
 		return;
 	}
 #endif
@@ -4356,6 +4359,7 @@ static void present_frame(const void *data, unsigned width, unsigned height, siz
 			GFX_flipGame(screen);
 		}
 	}
+	trace_first_frames(renderer.src, width, height, downsample ? width * 2 : pitch);
 }
 
 static void video_refresh_callback_main(const void *data, unsigned width, unsigned height, size_t pitch) {
@@ -4502,7 +4506,7 @@ void Core_getName(char* in_name, char* out_name) {
 	tmp[0] = '\0';
 }
 // mkdir -p: create each missing component of path; existing directories are fine
-static void mkdir_p(char* path) {
+static void mkdir_p(const char* path) {
 	char tmp[MAX_PATH];
 	snprintf(tmp, sizeof(tmp), "%s", path);
 	for (char* p = tmp + 1; *p; p++) {
@@ -4570,8 +4574,8 @@ void Core_open(const char* core_path, const char* tag_name) {
 	sprintf((char*)core.bios_dir, SDCARD_PATH "/Bios/%s", core.tag);
 	
 	// mkdir -p without the shell: system() forked this process plus sh and two mkdirs on every launch
-	mkdir_p((char*)core.config_dir);
-	mkdir_p((char*)core.states_dir);
+	mkdir_p(core.config_dir);
+	mkdir_p(core.states_dir);
 }
 static void Core_registerCallbacks(void) {
 	core.set_environment_callback(environment_callback);
@@ -8085,8 +8089,8 @@ finish:
 	// launcher took 313ms to draw its first frame; it now takes 57ms (the SDL joystick open was
 	// 249ms of that), so the clear only inserts a black flash between the last game frame and the
 	// menu. Let the last frame hold for those few milliseconds instead (Dan 2026-08-10).
-	zero_trace("ma.core_closed");
 	Core_close();
+	zero_trace("ma.core_closed");
 	
 	Config_quit();
 	

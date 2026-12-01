@@ -571,6 +571,8 @@ EXEC_PATH="/tmp/minui_exec"
 NEXT_PATH="/tmp/next"
 # Opt-in launch/exit trace (issue #7), the shell half of zero_trace() in utils.c: off unless
 # /tmp/zero-trace-on exists. Builtins only, so it costs no fork; /proc/uptime is CLOCK_BOOTTIME.
+# /proc/uptime has 10 ms resolution, so sh.* marks only bound spans to +-10 ms; time launch and
+# exit between C marks. tg5040 only: issue #7 is TrimUI, and other platforms get just the C marks.
 ztrace() { [ -f /tmp/zero-trace-on ] || return 0; read _up _ < /proc/uptime; echo "sh.$1 $_up" >> /tmp/zero-trace.log; }
 touch "$EXEC_PATH" # tmpfs; a sync here would flush every filesystem for a file that never touches disk
 : > /tmp/zero-menu-start # builtin, tmpfs: zerokernel.sh re-arms our kernel only once the menu loop is reached

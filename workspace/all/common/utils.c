@@ -242,7 +242,7 @@ uint64_t getMicroseconds(void) {
 }
 
 // Opt-in launch/exit trace (issue #7): does nothing unless /tmp/zero-trace-on exists, checked once
-// per process. Appends "<mark> <seconds>" to /tmp/zero-trace.log (tmpfs, no SD writes) on
+// per process (create the flag before the menu starts, or a running menu writes no ui.* marks). Appends "<mark> <seconds>" to /tmp/zero-trace.log (tmpfs, no SD writes) on
 // CLOCK_BOOTTIME, the clock /proc/uptime reads, so launch.sh marks line up with C marks across
 // the minui -> shell -> minarch handoff. getMicroseconds is wall time and can step, so not that.
 int zero_trace_on(void) {

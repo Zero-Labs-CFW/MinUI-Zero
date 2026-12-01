@@ -1650,6 +1650,7 @@ int main (int argc, char *argv[]) {
 	if (boot_timing) LOG_info("time from launch to:\n");
 	unsigned long main_begin = SDL_GetTicks();
 	unsigned long first_draw = 0;
+	int menu_presented = 0; // the first menu frame is on screen (and PLAT_menuPresented has run)
 	
 	if (autoResume()) return 0; // nothing to do
 	
@@ -1911,7 +1912,7 @@ int main (int argc, char *argv[]) {
 		// A game or pak was just queued: leave now instead of drawing one more menu frame nobody sees
 		// (the game's first frame replaces this one). Only once the first frame is out: the tg5040 Zero
 		// kernel's health check waits for PLAT_menuPresented on that first frame.
-		if (quit && first_draw) break;
+		if (quit && menu_presented) break;
 		
 		if (dirty) {
 			// opt-in trace: the selected entry, so a test driver can confirm where it is before it presses A
@@ -2143,7 +2144,7 @@ int main (int argc, char *argv[]) {
 			}
 
 			GFX_flip(screen);
-			{ static int ui_first = 1; if (ui_first) { ui_first = 0; UIMARK("first_frame");
+			{ static int ui_first = 1; if (ui_first) { ui_first = 0; UIMARK("first_frame"); menu_presented = 1;
 #ifdef HAS_MENU_PRESENTED
 				PLAT_menuPresented(); // tg5040: GLES-present marker for the Zero kernel's health check
 #endif
