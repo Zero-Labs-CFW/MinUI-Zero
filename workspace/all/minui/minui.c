@@ -1566,6 +1566,9 @@ static void fill_rrect(SDL_Surface* dst, int x, int y, int w, int h, int r, SDL_
 // whole charge (autosleep is disabled while charging). Instead: near-dark screen, big
 // battery percentage, refreshed once a minute. Any button (or unplugging) returns.
 static void ChargingScreen(SDL_Surface* screen) {
+#ifdef FKEYS_PID_PATH
+	unlink(FKEYS_PID_PATH); // keymon must not step under us: any press here exits and restores brightness
+#endif
 	int old_brightness = GetBrightness();
 	SetBrightness(old_brightness < 0 ? old_brightness : 0); // dim, never brighter than a night step; restored on exit
 	uint32_t rendered_at = 0;
@@ -1631,6 +1634,9 @@ static void ChargingScreen(SDL_Surface* screen) {
 		SDL_Delay(100);
 	}
 	SetBrightness(old_brightness);
+#ifdef FKEYS_PID_PATH
+	putInt(FKEYS_PID_PATH, getpid());
+#endif
 }
 
 int main (int argc, char *argv[]) {
