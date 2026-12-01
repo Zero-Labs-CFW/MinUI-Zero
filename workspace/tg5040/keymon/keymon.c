@@ -58,6 +58,12 @@ static int getInt(char* path) {
 	return i;
 }
 
+// MENU+Vol and the Brick's F1/F2 both land here
+static void brightness_step(int dir) {
+	int b = GetBrightness() + dir; // signed: night steps go below 0
+	if (b>=BRIGHTNESS_MIN && b<=BRIGHTNESS_MAX) SetBrightness(b);
+}
+
 static pthread_t mute_pt;
 static int mute_pt_running = 0;
 static void* watchMute(void *arg) {
@@ -102,7 +108,13 @@ int main (int argc, char *argv[]) {
 	// gate is the first thing to revert.
 	char* device = getenv("DEVICE");
 	int is_brickpro = device && strcmp(device, "brickpro")==0;
-	if (device && (strcmp(device, "brick")==0 || is_brickpro)) {
+	int is_brick = device && strcmp(device, "brick")==0;
+	// F1/F2 = brightness down/up. The Brick sends them as BTN_THUMBL/THUMBR (platform.h JOY_L3/R3);
+	// on the Brick Pro those are real stick clicks and its F keys are KEY_F1/KEY_F2. 0 never arrives.
+	int fkey_down = 0, fkey_up = 0;
+	if (is_brickpro) { fkey_down = KEY_F1; fkey_up = KEY_F2; }
+	else if (is_brick) { fkey_down = BTN_THUMBL; fkey_up = BTN_THUMBR; }
+	if (is_brick || is_brickpro) {
 		// The BRICK reads its boot state from the GPIO, which is the truth there (hardware mute).
 		// The BRICK PRO must NOT: gpio243 reads a permanent 0 on it, so trusting it would boot
 		// muted-as-unmuted whenever the switch is already engaged at power-on. Input events are
@@ -162,6 +174,9 @@ int main (int argc, char *argv[]) {
 	uint32_t down_pressed = 0;
 	uint32_t down_just_pressed = 0;
 	uint32_t down_repeat_at = 0;
+
+	int fkey_dir = 0; // held F key: -1 down, 1 up, 0 none
+	uint32_t fkey_repeat_at = 0;
 	
 	uint32_t now;   // `then` is gone: nothing reads a loop-cadence timestamp any more (see the note below)
 	uint32_t ev_ms;
@@ -186,11 +201,12 @@ int main (int argc, char *argv[]) {
 		// block until input arrives; wake early only to drive key-repeat
 		// (was a 60hz usleep busy-wait — ~60 wakeups/sec forever, kept a core out of deep idle)
 		int timeout = -1;
-		if (up_pressed || down_pressed) {
+		if (up_pressed || down_pressed || fkey_dir) {
 			gettimeofday(&tod, NULL);
 			now = tod.tv_sec * 1000 + tod.tv_usec / 1000;
-			uint32_t at = up_pressed ? up_repeat_at : down_repeat_at;
-			if (down_pressed && (!up_pressed || down_repeat_at<at)) at = down_repeat_at;
+			uint32_t at = up_pressed ? up_repeat_at : down_pressed ? down_repeat_at : fkey_repeat_at;
+			if (down_pressed && down_repeat_at<at) at = down_repeat_at;
+			if (fkey_dir && fkey_repeat_at<at) at = fkey_repeat_at;
 			timeout = (at>now) ? (int)(at-now) : 0;
 			if (timeout>100) timeout = 100;
 		}
@@ -233,6 +249,7 @@ int main (int argc, char *argv[]) {
 					down_pressed = down_just_pressed = 0;
 					up_repeat_at = 0;
 					down_repeat_at = 0;
+					fkey_dir = 0;
 					continue;
 				}
 				val = ev.value;
@@ -249,6 +266,15 @@ int main (int argc, char *argv[]) {
 				}
 				if (( ev.type != EV_KEY ) || ( val > REPEAT )) continue;
 				printf("code: %i (%i)\n", ev.code, val); fflush(stdout);
+				if (fkey_down && (ev.code==fkey_down || ev.code==fkey_up) && val!=REPEAT) {
+					int dir = ev.code==fkey_down ? -1 : 1;
+					if (val==PRESSED && !menu_pressed) { // MENU+F1/F2 stays free for game shortcuts
+						brightness_step(dir);
+						fkey_dir = dir;
+						fkey_repeat_at = now + 300;
+					}
+					else if (val==RELEASED && fkey_dir==dir) fkey_dir = 0;
+				}
 				switch (ev.code) {
 					case CODE_MENU0:
 					case CODE_MENU1:
@@ -273,8 +299,7 @@ int main (int argc, char *argv[]) {
 		if (up_just_pressed || (up_pressed && now>=up_repeat_at)) {
 			if (menu_pressed) {
 				printf("brightness up\n"); fflush(stdout);
-				int b = GetBrightness(); // signed: night steps go below 0, and val is uint32_t
-				if (b<BRIGHTNESS_MAX) SetBrightness(b+1);
+				brightness_step(1);
 			}
 			else {
 				printf("volume up\n"); fflush(stdout);
@@ -289,8 +314,7 @@ int main (int argc, char *argv[]) {
 		if (down_just_pressed || (down_pressed && now>=down_repeat_at)) {
 			if (menu_pressed) {
 				printf("brightness down\n"); fflush(stdout);
-				int b = GetBrightness(); // signed: as a uint32_t, val > -3 was never true and brightness down died
-				if (b>BRIGHTNESS_MIN) SetBrightness(b-1);
+				brightness_step(-1);
 			}
 			else {
 				printf("volume down\n"); fflush(stdout);
@@ -300,6 +324,11 @@ int main (int argc, char *argv[]) {
 			
 			if (down_just_pressed) down_just_pressed = 0;
 			else down_repeat_at += 100;
+		}
+
+		if (fkey_dir && now>=fkey_repeat_at) {
+			brightness_step(fkey_dir);
+			fkey_repeat_at += 100;
 		}
 	}
 	
