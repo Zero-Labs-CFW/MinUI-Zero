@@ -10,6 +10,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <poll.h>
+#include <errno.h>
 
 #include <msettings.h>
 
@@ -40,6 +41,7 @@
 #define REPEAT		2
 
 #define MUTE_STATE_PATH "/sys/class/gpio/gpio243/value"
+#define MENU_PID_PATH "/tmp/minui-fkeys" // = FKEYS_PID_PATH (platform.h): minui's pid while the menu is up
 
 #define INPUT_COUNT 4
 static int inputs[INPUT_COUNT] = {};
@@ -58,10 +60,32 @@ static int getInt(char* path) {
 	return i;
 }
 
-// MENU+Vol and the Brick's F1/F2 both land here
+// MENU+Vol and the Brick's F1/F2 both land here. Clamped rather than refused, so a stored value
+// outside the range moves back into it; no write at a limit.
 static void brightness_step(int dir) {
-	int b = GetBrightness() + dir; // signed: night steps go below 0
-	if (b>=BRIGHTNESS_MIN && b<=BRIGHTNESS_MAX) SetBrightness(b);
+	int b = GetBrightness(); // signed: night steps go below 0
+	int to = b + dir;
+	if (to<BRIGHTNESS_MIN) to = BRIGHTNESS_MIN;
+	if (to>BRIGHTNESS_MAX) to = BRIGHTNESS_MAX;
+	if (to!=b) SetBrightness(to);
+}
+
+// F1/F2 only step brightness while the menu is in front. In a game they are a minarch Shortcut
+// (bindable, yields to other bindings), and in Tools/ports they stay plain keys. Read on a press
+// only, never polled. A crashed minui leaves the file behind: its pid is dead (no step), or reused
+// by another program, which the comm check catches.
+static int menu_is_up(void) {
+	int pid = getInt(MENU_PID_PATH);
+	if (pid<=0) return 0;
+	if (kill(pid, 0)!=0 && errno!=EPERM) return 0;
+	char path[32];
+	char comm[16] = {0};
+	sprintf(path, "/proc/%i/comm", pid);
+	FILE* file = fopen(path, "r");
+	if (!file) return 0;
+	if (!fgets(comm, sizeof(comm), file)) comm[0] = '\0';
+	fclose(file);
+	return strncmp(comm, "minui.elf", 9)==0;
 }
 
 static pthread_t mute_pt;
@@ -270,11 +294,15 @@ int main (int argc, char *argv[]) {
 				if (fkey_down && (ev.code==fkey_down || ev.code==fkey_up) && val!=REPEAT) {
 					int dir = ev.code==fkey_down ? -1 : 1;
 					if (val==PRESSED) {
-						// MENU+F1/F2 stays free for game shortcuts: MENU gates each step, never the hold,
-						// so pressing or releasing MENU mid-hold matches the slider check in PWR_update
-						if (!menu_pressed) brightness_step(dir);
-						fkey_dir = dir;
-						fkey_repeat_at = now + 300;
+						// Only at the menu, and the hold repeats only if this press was taken.
+						// MENU+F1/F2 stays free: MENU gates each step, never the hold, so pressing
+						// or releasing MENU mid-hold matches the slider check in PWR_update
+						if (menu_is_up()) {
+							if (!menu_pressed) brightness_step(dir);
+							fkey_dir = dir;
+							fkey_repeat_at = now + 300;
+						}
+						else fkey_dir = 0;
 					}
 					else if (val==RELEASED && fkey_dir==dir) fkey_dir = 0;
 				}
@@ -330,8 +358,9 @@ int main (int argc, char *argv[]) {
 		}
 
 		if (fkey_dir && now>=fkey_repeat_at) {
-			if (!menu_pressed) brightness_step(fkey_dir);
-			fkey_repeat_at += 100;
+			if (!menu_is_up()) fkey_dir = 0; // the menu launched something mid-hold
+			else if (!menu_pressed) brightness_step(fkey_dir);
+			fkey_repeat_at = now + 100; // re-based, not +=: a hold across sleep must not burst on wake
 		}
 	}
 	

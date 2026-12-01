@@ -1652,6 +1652,10 @@ int main (int argc, char *argv[]) {
 	
 	simple_mode = exists(SIMPLE_MODE_PATH);
 
+#ifdef FKEYS_PID_PATH
+	putInt(FKEYS_PID_PATH, getpid()); // keymon steps brightness on F1/F2 only while this names us
+#endif
+
 	LOG_info("MinUI\n");
 	InitSettings();
 	UIMARK("settings");
@@ -2166,6 +2170,9 @@ int main (int argc, char *argv[]) {
 	
 	if (version) SDL_FreeSurface(version);
 
+#ifdef FKEYS_PID_PATH
+	unlink(FKEYS_PID_PATH);
+#endif
 	Menu_quit();
 	PWR_quit();
 	PAD_quit();
