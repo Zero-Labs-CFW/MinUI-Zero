@@ -338,6 +338,8 @@ void PWR_warn(int enable);
 
 int PWR_ignoreSettingInput(int btn, int show_setting);
 void PWR_update(int* dirty, int* show_setting, PWR_callback_t before_sleep, PWR_callback_t after_sleep);
+void PWR_setBrightnessKeys(int btn_mask); // buttons another process steps brightness on: show the slider while held (default none)
+void PWR_showBrightness(void); // the app changed brightness itself: show the slider
 
 void PWR_disablePowerOff(void);
 void PWR_powerOff(void);

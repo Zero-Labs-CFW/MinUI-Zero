@@ -289,4 +289,13 @@ enum {
 };
 #endif
 
+// Devices with dedicated brightness keys (tg5040: the Brick and Brick Pro F1/F2) define these
+#ifndef BTN_BRIGHTNESS_KEYS
+#define BTN_BRIGHTNESS_KEYS BTN_NONE
+#endif
+#ifndef BTN_ID_BRIGHTNESS_DOWN
+#define BTN_ID_BRIGHTNESS_DOWN BTN_ID_NONE
+#define BTN_ID_BRIGHTNESS_UP BTN_ID_NONE
+#endif
+
 #endif

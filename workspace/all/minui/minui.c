@@ -1671,6 +1671,7 @@ int main (int argc, char *argv[]) {
 	if (boot_timing) LOG_info("- input init: %lu\n", SDL_GetTicks() - main_begin);
 	
 	PWR_init();
+	PWR_setBrightnessKeys(BTN_BRIGHTNESS_KEYS); // after GFX_init: tg5040 reads the model there
 	if (!HAS_POWER_BUTTON && !simple_mode) PWR_disableSleep();
 	if (boot_timing) LOG_info("- power init: %lu\n", SDL_GetTicks() - main_begin);
 	
