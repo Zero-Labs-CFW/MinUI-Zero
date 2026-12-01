@@ -224,6 +224,10 @@ echo -n in > /sys/class/gpio/gpio243/direction
 #######################################
 
 export LD_LIBRARY_PATH=$SYSTEM_PATH/lib:/usr/trimui/lib:$LD_LIBRARY_PATH
+# SDL opens the pad by scanning /dev/input instead of asking udev: about 75 ms less per menu, game and
+# tool start (menu PAD_init 116 -> 42 ms, Brick, 2026-11-11). Same joystick and button numbering; the
+# pads are built in, so udev hotplug buys nothing here.
+export SDL_JOYSTICK_DISABLE_UDEV=1
 export PATH=$SYSTEM_PATH/bin:/usr/trimui/bin:$PATH
 
 #######################################
