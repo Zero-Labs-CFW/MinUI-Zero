@@ -1245,6 +1245,9 @@ enum {
 	SHORTCUT_TOGGLE_FF,
 	SHORTCUT_HOLD_FF,
 	SHORTCUT_TOGGLE_HUD,
+	// appended: the input loop relies on TOGGLE_FF coming before HOLD_FF
+	SHORTCUT_BRIGHTNESS_DOWN,
+	SHORTCUT_BRIGHTNESS_UP,
 	SHORTCUT_COUNT,
 };
 
@@ -1533,9 +1536,54 @@ static struct Config {
 		[SHORTCUT_TOGGLE_FF]			= {"Toggle FF",			-1, BTN_ID_NONE, 0},
 		[SHORTCUT_HOLD_FF]				= {"Hold FF",			-1, BTN_ID_NONE, 0},
 		[SHORTCUT_TOGGLE_HUD]			= {"Toggle HUD",		-1, BTN_ID_NONE, 0},
+		[SHORTCUT_BRIGHTNESS_DOWN]		= {"Brightness Down",	-1, BTN_ID_NONE, 0}, // device default: Shortcuts_reset
+		[SHORTCUT_BRIGHTNESS_UP]		= {"Brightness Up",		-1, BTN_ID_NONE, 0},
 		{NULL}
 	},
 };
+
+// Every shortcut unbound except Brightness Down/Up, which default to the device's brightness keys
+// (Brick/Brick Pro F1/F2, NONE elsewhere). A runtime default, not in the table above: the tg5040
+// model is only known once GFX_init has run.
+//
+// No cfg migration is needed for this default. A cfg saved before these rows existed has no
+// "bind Brightness Down/Up" line, so the default applies and Shortcuts_resolveBrightness clears it
+// if the key is taken. A cfg saved after carries an explicit line (the default, NONE, or the
+// player's choice), and that line is the player's state like any other binding.
+static void Shortcuts_reset(void) {
+	for (int i=0; config.shortcuts[i].name; i++) {
+		ButtonMapping* mapping = &config.shortcuts[i];
+		mapping->local = BTN_ID_NONE;
+		mapping->mod = 0;
+	}
+	config.shortcuts[SHORTCUT_BRIGHTNESS_DOWN].local = BTN_ID_BRIGHTNESS_DOWN;
+	config.shortcuts[SHORTCUT_BRIGHTNESS_UP].local = BTN_ID_BRIGHTNESS_UP;
+}
+// The brightness rows default to keys a player may already use, so they always yield: if any other
+// shortcut or any game control is on the same button with the same MENU state, the brightness row
+// clears to NONE. Run after every config layer has loaded and after any binding change in the
+// menus, so the Shortcuts screen shows what will actually happen. Never changes another binding.
+static void Shortcuts_resolveBrightness(void) {
+	for (int i=SHORTCUT_BRIGHTNESS_DOWN; i<=SHORTCUT_BRIGHTNESS_UP; i++) {
+		ButtonMapping* mapping = &config.shortcuts[i];
+		if (mapping->local==BTN_ID_NONE) continue;
+		int taken = 0;
+		for (int j=0; config.shortcuts[j].name && !taken; j++) {
+			if (j==i || (i==SHORTCUT_BRIGHTNESS_DOWN && j==SHORTCUT_BRIGHTNESS_UP)) continue; // on a tie Up yields to Down
+			ButtonMapping* other = &config.shortcuts[j];
+			taken = other->local==mapping->local && other->mod==mapping->mod;
+		}
+		for (int j=0; config.controls[j].name && !taken; j++) {
+			ButtonMapping* other = &config.controls[j];
+			if (other->ignore) continue; // an input this core does not have is not a binding in use
+			taken = other->local==mapping->local && other->mod==mapping->mod;
+		}
+		if (!taken) continue;
+		LOG_info("shortcut %s yields its button to another binding\n", mapping->name);
+		mapping->local = BTN_ID_NONE;
+		mapping->mod = 0;
+	}
+}
 static int Config_getValue(char* cfg, const char* key, char* out_value, int* lock) { // gets value from string
 	char* tmp = cfg;
 	while ((tmp = strstr(tmp, key))) {
@@ -2321,15 +2369,12 @@ static void Config_restore(void) {
 		mapping->local = mapping->default_;
 		mapping->mod = 0;
 	}
-	for (int i=0; config.shortcuts[i].name; i++) {
-		ButtonMapping* mapping = &config.shortcuts[i];
-		mapping->local = BTN_ID_NONE;
-		mapping->mod = 0;
-	}
+	Shortcuts_reset();
 	
 	Config_load();
 	Config_readOptions();
 	Config_readControls();
+	Shortcuts_resolveBrightness();
 	Config_free();
 	
 	renderer.dst_p = 0;
@@ -2747,6 +2792,17 @@ static void input_tick(void) {
 					      btn, PAD_justPressed(btn), PAD_justReleased(btn), PAD_isPressed(btn), toggled_ff_on); }
 					fast_forward = setFastForward(PAD_isPressed(btn));
 					if (mapping->mod) ignore_menu = 1; // very unlikely but just in case
+				}
+			}
+			else if (i==SHORTCUT_BRIGHTNESS_DOWN || i==SHORTCUT_BRIGHTNESS_UP) {
+				if (PAD_justRepeated(btn)) { // set on the press too, then while held
+					int b = GetBrightness(); // signed: night steps go below 0
+					int to = b + (i==SHORTCUT_BRIGHTNESS_UP ? 1 : -1);
+					if (to<BRIGHTNESS_MIN) to = BRIGHTNESS_MIN;
+					if (to>BRIGHTNESS_MAX) to = BRIGHTNESS_MAX;
+					if (to!=b) SetBrightness(to);
+					PWR_showBrightness();
+					if (mapping->mod) ignore_menu = 1;
 				}
 			}
 			else if (PAD_justPressed(btn)) {
@@ -5056,6 +5112,7 @@ int OptionControls_bind(MenuList* list, int i) {
 		GFX_sync();
 		hdmimon();
 	}
+	Shortcuts_resolveBrightness(); // the Shortcuts menu re-reads its rows when opened
 	return MENU_CALLBACK_NEXT_ITEM;
 }
 static int OptionControls_unbind(MenuList* list, int i) {
@@ -5142,6 +5199,16 @@ static int OptionControls_openMenu(MenuList* list, int i) {
 	return MENU_CALLBACK_NOP;
 }
 
+// A binding change can clear a brightness row (Shortcuts_resolveBrightness): show it right away
+static void OptionShortcuts_resolve(MenuList* list) {
+	Shortcuts_resolveBrightness();
+	for (int j=SHORTCUT_BRIGHTNESS_DOWN; j<=SHORTCUT_BRIGHTNESS_UP; j++) {
+		ButtonMapping* button = &config.shortcuts[j];
+		MenuItem* item = &list->items[j];
+		item->value = button->local + 1;
+		if (button->mod) item->value += LOCAL_BUTTON_COUNT;
+	}
+}
 static int OptionShortcuts_bind(MenuList* list, int i) {
 	MenuItem* item = &list->items[i];
 	ButtonMapping* button = &config.shortcuts[item->id];
@@ -5169,6 +5236,7 @@ static int OptionShortcuts_bind(MenuList* list, int i) {
 		GFX_sync();
 		hdmimon();
 	}
+	OptionShortcuts_resolve(list);
 	return MENU_CALLBACK_NEXT_ITEM;
 }
 static int OptionShortcuts_unbind(MenuList* list, int i) {
@@ -7048,6 +7116,7 @@ static int zero_boot_timing = -1;
 	if (!game.is_open) goto finish;
 
 	// restore options
+	Shortcuts_reset(); // device defaults, before any config layer is read
 	Config_load(); // before init?
 	TMARK("pre_config");
 	Config_init();
@@ -7097,6 +7166,7 @@ static int zero_boot_timing = -1;
 	Input_init(NULL);
 	Config_readOptions(); // but others load and report options later (eg. nes)
 	Config_readControls(); // restore controls (after the core has reported its defaults)
+	Shortcuts_resolveBrightness(); // after every layer, so the defaults never steal a bound key
 	TMARK("cfg_read");
 #ifndef ZERO_DISABLE_FRONTEND_THREADING
 	int legacy_tv = 0; // pre-rename minarch_thread_video (v1.2 cfgs) — must read while user_cfg is alive
