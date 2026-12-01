@@ -253,7 +253,12 @@ static void clearVideo(void) {
 }
 
 void PLAT_quitVideo(void) {
+#ifndef ZERO_MINARCH
 	if (!fb_present) clearVideo(); // direct-fb menu never scans the GLES buffers
+#endif
+	// minarch skips it: three vsynced presents (~90-100 ms) to black out a frame the menu replaces
+	// anyway, the same reason minarch's quit no longer blanks the panel ("let the last frame hold").
+	// The fb0 memset below still runs.
 
 	SDL_FreeSurface(vid.screen);
 	SDL_FreeSurface(vid.buffer);
