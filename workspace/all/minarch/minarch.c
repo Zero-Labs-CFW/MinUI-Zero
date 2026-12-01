@@ -2795,6 +2795,9 @@ static void input_tick(void) {
 				}
 			}
 			else if (i==SHORTCUT_BRIGHTNESS_DOWN || i==SHORTCUT_BRIGHTNESS_UP) {
+				// an unmodded row sits out while MENU is held: MENU+F1/F2 belongs to any MENU binding
+				// on that key (which resolution does not count, its mod differs) and to the menu itself
+				if (!mapping->mod && PAD_isPressed(BTN_MENU)) continue;
 				if (PAD_justRepeated(btn)) { // set on the press too, then while held
 					int b = GetBrightness(); // signed: night steps go below 0
 					int to = b + (i==SHORTCUT_BRIGHTNESS_UP ? 1 : -1);
