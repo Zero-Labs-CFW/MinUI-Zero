@@ -201,6 +201,7 @@ int main (int argc, char *argv[]) {
 	uint32_t down_repeat_at = 0;
 
 	int fkey_dir = 0; // held F key: -1 down, 1 up, 0 none
+	int fkey_held = 0; // physically down: bit 0 = down key, bit 1 = up key
 	uint32_t fkey_repeat_at = 0;
 	
 	uint32_t now;   // `then` is gone: nothing reads a loop-cadence timestamp any more (see the note below)
@@ -276,6 +277,7 @@ int main (int argc, char *argv[]) {
 					up_repeat_at = 0;
 					down_repeat_at = 0;
 					fkey_dir = 0;
+					fkey_held = 0;
 					fkey_repeat_at = 0;
 					continue;
 				}
@@ -295,7 +297,9 @@ int main (int argc, char *argv[]) {
 				printf("code: %i (%i)\n", ev.code, val); fflush(stdout);
 				if (fkey_down && (ev.code==fkey_down || ev.code==fkey_up) && val!=REPEAT) {
 					int dir = ev.code==fkey_down ? -1 : 1;
+					int bit = dir<0 ? 1 : 2;
 					if (val==PRESSED) {
+						fkey_held |= bit;
 						// Only at the menu, and the hold repeats only if this press was taken.
 						// MENU+F1/F2 stays free: MENU gates each step, never the hold, so pressing
 						// or releasing MENU mid-hold matches the slider check in PWR_update
@@ -306,7 +310,11 @@ int main (int argc, char *argv[]) {
 						}
 						else fkey_dir = 0;
 					}
-					else if (val==RELEASED && fkey_dir==dir) fkey_dir = 0;
+					else {
+						fkey_held &= ~bit;
+						// the other F key still down takes the hold back (the repeat tick re-checks the menu)
+						if (fkey_dir==dir) fkey_dir = (fkey_held & (3^bit)) ? -dir : 0;
+					}
 				}
 				switch (ev.code) {
 					case CODE_MENU0:
