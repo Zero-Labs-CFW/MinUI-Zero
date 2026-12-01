@@ -150,6 +150,8 @@ extern int is_brickpro;
 #define BTN_MOD_BRIGHTNESS 	BTN_MENU
 #define BTN_MOD_PLUS 		BTN_PLUS
 #define BTN_MOD_MINUS 		BTN_MINUS
+// F1/F2 step brightness (keymon); PWR_update shows the slider while one is held
+#define BTN_BRIGHTNESS_KEYS	(is_brickpro ? (BTN_F1|BTN_F2) : is_brick ? (BTN_L3|BTN_R3) : BTN_NONE)
 
 ///////////////////////////////
 

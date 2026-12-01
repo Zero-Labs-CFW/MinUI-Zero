@@ -2844,6 +2844,12 @@ void PWR_update(int* _dirty, int* _show_setting, PWR_callback_t before_sleep, PW
 			show_setting = 2;
 		}
 	}
+#ifdef BTN_BRIGHTNESS_KEYS
+	if (PAD_isPressed(BTN_BRIGHTNESS_KEYS) && !PAD_isPressed(BTN_MENU)) { // keymon skips MENU+F too
+		setting_shown_at = now;
+		show_setting = 1;
+	}
+#endif
 	
 	int muted = GetMute();
 	if (muted!=was_muted) {
