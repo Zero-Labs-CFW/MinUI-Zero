@@ -569,6 +569,9 @@ devmode && zero_boot_receipt
 ( late_wifi_cfg; late_net; rm -f /tmp/zero-boot-net; late_hygiene; late_modeltxt; late_pakclean ) &
 EXEC_PATH="/tmp/minui_exec"
 NEXT_PATH="/tmp/next"
+# Opt-in launch/exit trace (issue #7), the shell half of zero_trace() in utils.c: off unless
+# /tmp/zero-trace-on exists. Builtins only, so it costs no fork; /proc/uptime is CLOCK_BOOTTIME.
+ztrace() { [ -f /tmp/zero-trace-on ] || return 0; read _up _ < /proc/uptime; echo "sh.$1 $_up" >> /tmp/zero-trace.log; }
 touch "$EXEC_PATH" # tmpfs; a sync here would flush every filesystem for a file that never touches disk
 : > /tmp/zero-menu-start # builtin, tmpfs: zerokernel.sh re-arms our kernel only once the menu loop is reached
 while [ -f $EXEC_PATH ]; do
@@ -582,9 +585,11 @@ while [ -f $EXEC_PATH ]; do
 	else
 		minui.elf &> $LOGS_PATH/minui.txt
 	fi
+	ztrace ui_done
 	[ -f $EXEC_PATH ] && echo $CPU_SPEED_PERF > $CPU_PATH
 	echo `date +'%F %T'` > "$DATETIME_PATH"
 	sync
+	ztrace synced
 	
 	if [ -f $NEXT_PATH ]; then
 		CMD=`cat $NEXT_PATH`
@@ -651,7 +656,9 @@ while [ -f $EXEC_PATH ]; do
 			fi ;;
 		esac
 		zero_rotate_prev_log_cmd "$CMD" # previous game log (functions above)
+		ztrace pre_eval
 		eval $CMD
+		ztrace game_done
 		unset ZERO_AUDIO_DEVICE ZERO_AUDIO_SAMPLES ZERO_AUDIO_RT ZERO_AUDIO_TARGET_MS ZERO_AUDIO_WARM_MS ZERO_AUDIO_PREFILL_MS
 		if [ "$GAME_WIFI_OFF" = 1 ]; then
 			rm -f /tmp/game-wifi-off
@@ -676,6 +683,7 @@ while [ -f $EXEC_PATH ]; do
 		[ -f $EXEC_PATH ] && echo $CPU_SPEED_PERF > $CPU_PATH
 		echo `date +'%F %T'` > "$DATETIME_PATH"
 		sync
+		ztrace post_sync
 	fi
 done
 

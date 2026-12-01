@@ -7,6 +7,7 @@
 #include <math.h>
 #include <ctype.h>
 #include <sys/time.h>
+#include <time.h>
 #include <sys/stat.h>
 #include "defines.h"
 #include "utils.h"
@@ -238,6 +239,31 @@ uint64_t getMicroseconds(void) {
     ret += (uint64_t)tv.tv_usec;
 
     return ret;
+}
+
+// Opt-in launch/exit trace (issue #7): does nothing unless /tmp/zero-trace-on exists, checked once
+// per process. Appends "<mark> <seconds>" to /tmp/zero-trace.log (tmpfs, no SD writes) on
+// CLOCK_BOOTTIME, the clock /proc/uptime reads, so launch.sh marks line up with C marks across
+// the minui -> shell -> minarch handoff. getMicroseconds is wall time and can step, so not that.
+int zero_trace_on(void) {
+	static int on = -1;
+	if (on < 0) on = access("/tmp/zero-trace-on", F_OK) == 0;
+	return on;
+}
+void zero_trace(const char* mark) {
+	if (!zero_trace_on()) return;
+	struct timespec ts;
+#ifdef CLOCK_BOOTTIME
+	clock_gettime(CLOCK_BOOTTIME, &ts);
+#else
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+#endif
+	char line[96];
+	int n = snprintf(line, sizeof(line), "%s %ld.%06ld\n", mark, (long)ts.tv_sec, (long)(ts.tv_nsec / 1000));
+	int fd = open("/tmp/zero-trace.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+	if (fd < 0) return;
+	if (n > 0) write(fd, line, n < (int)sizeof(line) ? n : (int)sizeof(line) - 1);
+	close(fd);
 }
 
 ///////////////////////////////////////

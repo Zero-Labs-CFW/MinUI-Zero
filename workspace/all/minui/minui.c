@@ -1149,6 +1149,7 @@ static void queueNext(char* cmd) {
 	// a flash between two frames that would otherwise follow each other closely (Dan 2026-08-10).
 	// Leave the menu on screen; the game's first frame replaces it.
 	putFile("/tmp/next", cmd);
+	zero_trace("ui.next_queued");
 	quit = 1;
 }
 
@@ -1638,7 +1639,9 @@ int main (int argc, char *argv[]) {
 #define UIMARK(what) do { const char* _e = getenv("ZERO_BOOT_TIMING"); \
 		if (_e && _e[0] && _e[0] != '0') LOG_info("ui-timing: %-12s +%llums\n", (what), \
 			(unsigned long long)((getMicroseconds()-t_ui0)/1000)); \
+		zero_trace("ui." what); \
 	} while (0)
+	UIMARK("main");
 	// OPT-IN boot timing (ZERO_BOOT_TIMING=1). These probes are shared with tg5040 and stdout is
 	// redirected to a file on the SD card by MinUI.pak/launch.sh, so shipping them enabled would
 	// add SD writes to every launch on the primary platform. Left available, not on.
@@ -2164,11 +2167,14 @@ int main (int argc, char *argv[]) {
 		}
 	}
 	
+	zero_trace("ui.loop_exit");
 	if (version) SDL_FreeSurface(version);
 
 	Menu_quit();
 	PWR_quit();
 	PAD_quit();
+	zero_trace("ui.pad_quit");
 	GFX_quit();
 	QuitSettings();
+	zero_trace("ui.exit");
 }

@@ -4103,6 +4103,23 @@ static void pace_unpresented_frame(void) {
 	if (period) GFX_paceSkippedFrame(period);
 }
 
+// Opt-in trace (zero_trace): the first frame handed to the screen, and the first that is not one
+// solid color, i.e. when the game first shows something. Detection only: it measures whether
+// fast-forwarding to the first real frame (issue #7) would save anything. px is RGB565.
+static void trace_first_frames(const void* px, unsigned w, unsigned h, size_t pitch) {
+	static int presented = 0, real = 0;
+	if (real || !zero_trace_on()) return;
+	if (!presented) { presented = 1; zero_trace("ma.first_present"); }
+	if (!px || w < 2 || h < 2) return;
+	const uint16_t first = *(const uint16_t*)px;
+	for (unsigned sy = 0; sy < 12; sy++) {
+		const uint16_t* row = (const uint16_t*)((const uint8_t*)px + (size_t)(sy * (h - 1) / 11) * pitch);
+		for (unsigned sx = 0; sx < 16; sx++) {
+			if (row[sx * (w - 1) / 15] != first) { real = 1; zero_trace("ma.first_real"); return; }
+		}
+	}
+}
+
 static void present_frame(const void *data, unsigned width, unsigned height, size_t pitch, int do_flip) {
 	// return;
 
@@ -4313,6 +4330,7 @@ static void present_frame(const void *data, unsigned width, unsigned height, siz
 	else {
 		renderer.src = (void*)data;
 	}
+	trace_first_frames(renderer.src, width, height, downsample ? width * 2 : pitch);
 	renderer.dst = screen->pixels;
 #ifdef ZERO_FRONTEND_THREADING_V2
 	if (zero_ftv2_depth2 && do_flip) {
@@ -6221,6 +6239,7 @@ static void Menu_loop(void) {
 				}
 				break;
 				case ITEM_QUIT:
+					zero_trace("ma.quit_selected");
 					status = STATUS_QUIT;
 					show_menu = 0;
 					quit = 1; // TODO: tmp?
@@ -6879,7 +6898,9 @@ static int zero_boot_timing = -1;
 			zero_boot_timing = (_e && _e[0] && _e[0] != '0'); } \
 		if (zero_boot_timing) LOG_info("boot-timing: %-14s +%llums\n", (what), \
 			(unsigned long long)((getMicroseconds()-t_boot0)/1000)); \
+		zero_trace("ma." what); \
 	} while (0)
+	TMARK("main");
 	LOG_info("MinArch\n");
 
 	// PowerVR swap chain: 2 buffers instead of the default 3 = one frame less input
@@ -7992,6 +8013,7 @@ static int zero_boot_timing = -1;
 		}
 	}
 
+	zero_trace("ma.loop_exit");
 	gov_mem_save(); // persist this session's settled ceiling for the next launch
 	Menu_quit();
 	QuitSettings();
@@ -8051,6 +8073,7 @@ finish:
 	// launcher took 313ms to draw its first frame; it now takes 57ms (the SDL joystick open was
 	// 249ms of that), so the clear only inserts a black flash between the last game frame and the
 	// menu. Let the last frame hold for those few milliseconds instead (Dan 2026-08-10).
+	zero_trace("ma.core_closed");
 	Core_close();
 	
 	Config_quit();
@@ -8061,8 +8084,11 @@ finish:
 	PWR_quit();
 	VIB_quit();
 	SND_quit();
+	zero_trace("ma.snd_quit");
 	PAD_quit();
+	zero_trace("ma.pad_quit");
 	GFX_quit();
+	zero_trace("ma.gfx_quit");
 	
 	buffer_dealloc();
 	
