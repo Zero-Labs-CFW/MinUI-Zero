@@ -621,7 +621,7 @@ int GFX_wrapText(TTF_Font* font, char* str, int max_width, int max_lines) {
 	while (!max_lines || lines<max_lines) {
 		tmp = strchr(tmp, ' ');
 		if (!tmp) {
-			if (prev) {
+			if (prev && prev != line) { // prev == line: no space on this line to break at
 				TTF_SizeUTF8(font, line, &line_width, NULL);
 				if (line_width>=max_width) {
 					if (line_width>max_line_width) max_line_width = line_width;
@@ -635,7 +635,9 @@ int GFX_wrapText(TTF_Font* font, char* str, int max_width, int max_lines) {
 		
 		TTF_SizeUTF8(font, line, &line_width, NULL);
 
-		if (line_width>=max_width) { // wrap
+		// wrap, unless this line has no earlier space to break at (prev NULL or the line start): a first word
+		// wider than max_width wrote through a NULL prev, or over the line's first character
+		if (line_width>=max_width && prev && prev != line) { // wrap
 			if (line_width>max_line_width) max_line_width = line_width;
 			tmp[0] = ' ';
 			tmp += 1;

@@ -1141,7 +1141,7 @@ typedef struct Option {
 	char* name; // desc
 	char* desc; // info, truncated
 	char* full; // info, longer but possibly still truncated
-	int wrap_pending; // desc/full still need GFX_wrapText (core options: done on first display, see Option_wrap)
+	int wrap_pending; // WRAP_DESC/WRAP_FULL still need GFX_wrapText (core options: done on first display, see Option_wrap)
 	char* var;
 	int default_value;
 	int value;
@@ -2400,12 +2400,15 @@ static const char* getOptionNameFromKey(const char* key, const char* name) {
 // these magic numbers are more about chars per line than pixel width
 // so it's not going to be relative to the screen size, only the scale
 // what does that even mean?
-static void Option_wrap(Option* item) {
-	if (!item || !item->wrap_pending) return;
-	item->wrap_pending = 0;
-	GFX_wrapText(font.tiny, item->desc, SCALE1(240), 2); // TODO magic number!
+#define WRAP_DESC 1
+#define WRAP_FULL 2
+static void Option_wrap(Option* item, int which) {
+	if (!item) return;
+	which &= item->wrap_pending;
+	item->wrap_pending &= ~which;
+	if (which & WRAP_DESC) GFX_wrapText(font.tiny, item->desc, SCALE1(240), 2); // TODO magic number!
 	// the full text: small font, every line kept (Menu_detail scrolls whatever does not fit)
-	GFX_wrapText(font.small, item->full, screen->w - SCALE1(PADDING * 6), 0);
+	if (which & WRAP_FULL) GFX_wrapText(font.small, item->full, screen->w - SCALE1(PADDING * 6), 0);
 }
 static void OptionList_init(const struct retro_core_option_definition *defs) {
 	LOG_info("OptionList_init\n");
@@ -2445,7 +2448,7 @@ static void OptionList_init(const struct retro_core_option_definition *defs) {
 				// Wrapped on first display (Option_wrap), not here: measuring every option's text with the
 				// font cost ~200 ms of every gambatte launch on the Brick (issue #7), for a menu most
 				// sessions never open.
-				item->wrap_pending = 1;
+				item->wrap_pending = WRAP_DESC | WRAP_FULL;
 			}
 		
 			for (count=0; def->values[count].value; count++);
@@ -4349,7 +4352,7 @@ static void present_frame(const void *data, unsigned width, unsigned height, siz
 		// Depth-2 present is always the never-skip GFX_flip: this vsync is the pipeline pacer.
 		GFX_blitRenderer(&renderer);
 		GFX_flip(screen);
-		trace_first_frames(renderer.src, width, height, downsample ? width * 2 : pitch);
+		if (!show_menu) trace_first_frames(renderer.src, width, height, downsample ? width * 2 : pitch);
 		return;
 	}
 #endif
@@ -4946,6 +4949,7 @@ static int Menu_detail(char* text, char** pairs) {
 	int count = 0;
 	rows[count++] = text;
 	for (char* c = text; *c && count < DETAIL_MAX_ROWS; c++) if (*c == '\n') rows[count++] = c + 1;
+	if (count > 1 && !*rows[count - 1]) count -= 1; // a trailing newline is not a row to scroll to
 	int line_h = SCALE1(16);
 	SDL_Rect box = { 0, SCALE1(PADDING + PILL_SIZE / 2), screen->w, screen->h - SCALE1(PADDING * 2 + PILL_SIZE + PILL_SIZE / 2) };
 	int visible = box.h / line_h;
@@ -5074,7 +5078,7 @@ static int OptionEmulator_optionChanged(MenuList* list, int i) {
 static int OptionEmulator_optionDetail(MenuList* list, int i) {
 	MenuItem* item = &list->items[i];
 	Option* option = OptionList_getOption(&config.core, item->key);
-	Option_wrap(option);
+	Option_wrap(option, WRAP_FULL); // only the one being opened: unlimited lines cost per option
 	if (option->full) return Menu_detail(option->full, (char*[]){ "B","BACK", NULL });
 	else return MENU_CALLBACK_NOP;
 }
@@ -5106,7 +5110,7 @@ static int OptionEmulator_openMenu(MenuList* list, int i) {
 		OptionEmulator_menu.items = calloc(config.core.enabled_count+1, sizeof(MenuItem));
 		for (int j=0; j<config.core.enabled_count; j++) {
 			Option* option = config.core.enabled_options[j];
-			Option_wrap(option);
+			Option_wrap(option, WRAP_DESC);
 			MenuItem* item = &OptionEmulator_menu.items[j];
 			item->key = option->key;
 			item->name = option->name;

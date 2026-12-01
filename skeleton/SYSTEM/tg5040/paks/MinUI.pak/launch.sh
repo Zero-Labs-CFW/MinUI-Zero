@@ -226,7 +226,8 @@ echo -n in > /sys/class/gpio/gpio243/direction
 export LD_LIBRARY_PATH=$SYSTEM_PATH/lib:/usr/trimui/lib:$LD_LIBRARY_PATH
 # SDL opens the pad by scanning /dev/input instead of asking udev: about 75 ms less per menu, game and
 # tool start (menu PAD_init 116 -> 42 ms, Brick, 2026-11-11). Same joystick and button numbering; the
-# pads are built in, so udev hotplug buys nothing here.
+# pads are built in, so udev hotplug buys nothing here. Buttons checked on the Brick, Brick Pro (F1/F2) and
+# Smart Pro (2026-12-01). TrimUI only: the MMP pad is keyboard input and h700 skips the SDL joystick.
 export SDL_JOYSTICK_DISABLE_UDEV=1
 export PATH=$SYSTEM_PATH/bin:/usr/trimui/bin:$PATH
 
