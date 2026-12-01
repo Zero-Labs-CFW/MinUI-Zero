@@ -2362,7 +2362,7 @@ static void Special_render(void) {
 	if (special.palette_updated) Special_refreshDMGPalette();
 }
 static void Special_quit(void) {
-	system("rm -f /tmp/dmg_grid_color");
+	unlink("/tmp/dmg_grid_color"); // was system("rm -f ..."): a fork of this whole process on every game exit
 }
 ///////////////////////////////
 
@@ -4501,6 +4501,18 @@ void Core_getName(char* in_name, char* out_name) {
 	char* tmp = strrchr(out_name, '_');
 	tmp[0] = '\0';
 }
+// mkdir -p: create each missing component of path; existing directories are fine
+static void mkdir_p(char* path) {
+	char tmp[MAX_PATH];
+	snprintf(tmp, sizeof(tmp), "%s", path);
+	for (char* p = tmp + 1; *p; p++) {
+		if (*p != '/') continue;
+		*p = '\0';
+		mkdir(tmp, 0755);
+		*p = '/';
+	}
+	mkdir(tmp, 0755);
+}
 void Core_open(const char* core_path, const char* tag_name) {
 	LOG_info("Core_open\n");
 	core.handle = dlopen(core_path, RTLD_LAZY);
@@ -4557,9 +4569,9 @@ void Core_open(const char* core_path, const char* tag_name) {
 	sprintf((char*)core.saves_dir, SDCARD_PATH "/Saves/%s", core.tag);
 	sprintf((char*)core.bios_dir, SDCARD_PATH "/Bios/%s", core.tag);
 	
-	char cmd[512];
-	sprintf(cmd, "mkdir -p \"%s\"; mkdir -p \"%s\"", core.config_dir, core.states_dir);
-	system(cmd);
+	// mkdir -p without the shell: system() forked this process plus sh and two mkdirs on every launch
+	mkdir_p((char*)core.config_dir);
+	mkdir_p((char*)core.states_dir);
 }
 static void Core_registerCallbacks(void) {
 	core.set_environment_callback(environment_callback);
