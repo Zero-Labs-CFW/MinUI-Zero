@@ -1908,6 +1908,11 @@ int main (int argc, char *argv[]) {
 			}
 		}
 		
+		// A game or pak was just queued: leave now instead of drawing one more menu frame nobody sees
+		// (the game's first frame replaces this one). Only once the first frame is out: the tg5040 Zero
+		// kernel's health check waits for PLAT_menuPresented on that first frame.
+		if (quit && first_draw) break;
+		
 		if (dirty) {
 			GFX_clear(screen);
 			
