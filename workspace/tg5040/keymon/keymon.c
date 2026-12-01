@@ -250,6 +250,7 @@ int main (int argc, char *argv[]) {
 					up_repeat_at = 0;
 					down_repeat_at = 0;
 					fkey_dir = 0;
+					fkey_repeat_at = 0;
 					continue;
 				}
 				val = ev.value;
@@ -268,8 +269,10 @@ int main (int argc, char *argv[]) {
 				printf("code: %i (%i)\n", ev.code, val); fflush(stdout);
 				if (fkey_down && (ev.code==fkey_down || ev.code==fkey_up) && val!=REPEAT) {
 					int dir = ev.code==fkey_down ? -1 : 1;
-					if (val==PRESSED && !menu_pressed) { // MENU+F1/F2 stays free for game shortcuts
-						brightness_step(dir);
+					if (val==PRESSED) {
+						// MENU+F1/F2 stays free for game shortcuts: MENU gates each step, never the hold,
+						// so pressing or releasing MENU mid-hold matches the slider check in PWR_update
+						if (!menu_pressed) brightness_step(dir);
 						fkey_dir = dir;
 						fkey_repeat_at = now + 300;
 					}
@@ -327,7 +330,7 @@ int main (int argc, char *argv[]) {
 		}
 
 		if (fkey_dir && now>=fkey_repeat_at) {
-			brightness_step(fkey_dir);
+			if (!menu_pressed) brightness_step(fkey_dir);
 			fkey_repeat_at += 100;
 		}
 	}
