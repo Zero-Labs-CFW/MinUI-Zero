@@ -57,10 +57,33 @@ grep -q "^[[:space:]]*FRONTEND start" "$S99" && fail "muOS frontend still starts
 grep -q "^[[:space:]]*HOTKEY start" "$S99" && fail "muOS hotkey daemon still starts"
 
 # First boot grows the ROMS partition, and a MinUI.zip install repairs the card first: both need the card
-# unmounted, so they run before S06mount.sh mounts it.
-SI="$M/script/init/sysinit"
-sed -i 's|^\(RUN_ASYNC_START() {\)$|\1\n\t[ -x /opt/minui-zero/expand-roms.sh ] \&\& /opt/minui-zero/expand-roms.sh\n\t[ -x /opt/minui-zero/card-fsck.sh ] \&\& /opt/minui-zero/card-fsck.sh|' "$SI"
-need "$SI" "expand-roms.sh" "pre-mount hook did not land in sysinit"
+# unmounted, and both can take longer than the 15 s S99muos.sh waits for storage before it shows "Mount
+# Failure" and powers off (it did, mid-expansion, on the first 2606 boot: sysinit runs its mount step in the
+# background). So they run from inittab, to completion, before muOS's sysinit starts any of that.
+mkdir -p "$R/opt/minui-zero"
+cat > "$R/opt/minui-zero/pre-mount.sh" <<"PRE"
+#!/bin/sh
+# MinUI Zero: card jobs that need the card unmounted, before muOS mounts it
+[ -x /opt/minui-zero/expand-roms.sh ] && /opt/minui-zero/expand-roms.sh
+[ -x /opt/minui-zero/card-fsck.sh ] && /opt/minui-zero/card-fsck.sh
+exit 0
+PRE
+chmod 755 "$R/opt/minui-zero/pre-mount.sh"
+IT="$R/etc/inittab"
+grep -q "^::sysinit:/opt/muos/script/init/sysinit$" "$IT" || fail "inittab muOS sysinit line changed"
+sed -i 's|^::sysinit:/opt/muos/script/init/sysinit$|::sysinit:/opt/minui-zero/pre-mount.sh\n&|' "$IT"
+need "$IT" "^::sysinit:/opt/minui-zero/pre-mount.sh" "pre-mount step did not land in inittab"
+
+# BOOT TRIMS. muOS holds S99muos.sh (which starts MinUI) until Bluetooth and audio report ready
+# (settings/advanced/audio_ready); Bluetooth alone took 5.3 s on the Plus, and MinUI switches it off anyway.
+printf '#!/bin/sh\n# MinUI Zero: no Bluetooth (the frontend keeps the radio off)\nexit 0\n' > "$M/script/init/S75bluetooth.sh"
+printf 0 > "$M/config/settings/advanced/audio_ready"
+# S02network.sh start loads the WiFi driver at every boot (3.2 s in the background on the Plus) even with
+# connect-on-boot off. The frontend connects on demand through system/network.sh, which uses connect, so
+# the boot-time start has nothing to do.
+S02="$M/script/init/async/S02network.sh"
+sed -i 's|^\([[:space:]]*\)start) DO_START start ;;$|\1start) exit 0 ;; # MinUI Zero: the frontend connects on demand|' "$S02"
+need "$S02" "MinUI Zero: the frontend connects on demand" "S02network.sh boot start did not land"
 
 echo "  audio: ALSA straight to the codec (no pipewire)"
 cat > "$R/etc/asound.conf" <<"ASOUND"
