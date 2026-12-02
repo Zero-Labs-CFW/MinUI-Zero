@@ -36,6 +36,13 @@ rm -f "$R/etc/udev/hwdb.bin"
 KOSTRIP=$(command -v aarch64-linux-gnu-strip 2>/dev/null || echo /opt/aarch64-linux-gnu/bin/aarch64-linux-gnu-strip)
 find "$R/lib/modules" -name "*.ko" -exec "$KOSTRIP" --strip-debug {} + 2>/dev/null || true
 
+# An official image boots into the muOS factory setup first (S99muos.sh runs system/factory.sh when
+# boot/factory_reset is 1): its installer and reset.sh FORMAT the ROM partition and fill it with muOS themes
+# and PortMaster. MinUI owns the card, so the image starts as already set up. (The old 2601 donor was
+# dumped from a card that had booted once, which is why it never showed up there.)
+printf 0 > "$M/config/boot/factory_reset"
+need "$M/config/boot/factory_reset" "^0" "factory setup is still armed"
+
 echo "  starting MinUI instead of the muOS frontend..."
 S99="$M/script/init/S99muos.sh"
 sed -i 's|^\([[:space:]]*\)HOTKEY start$|\1true # MinUI Zero: no hotkey daemon (minui reads input directly)|' "$S99"
