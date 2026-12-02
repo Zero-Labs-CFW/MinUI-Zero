@@ -100,8 +100,29 @@ printf 0 > "$M/config/settings/network/boot"
 : > "$M/config/network/ssid" 2>/dev/null || true
 : > "$M/config/network/pass" 2>/dev/null || true
 rm -f "$R/etc/wpa_supplicant.conf"
-# 2606 moved network.sh to init/async/S02network.sh with the same verbs; the frontend calls the old path
-ln -sf ../init/async/S02network.sh "$M/script/system/network.sh"
+# 2606 moved network.sh to init/async/S02network.sh, and its connect now takes a PROFILE NAME, loading the
+# SSID and password from $MUOS_STORE_DIR/network/<name>.ini (a bare connect fails "profile not found",
+# silently for us: it logs to muOS's log). The frontend writes the credentials from wifi.txt into muOS's
+# config as before, so this shim turns them into a profile and connects to it by name.
+cat > "$M/script/system/network.sh" <<"NETSH"
+#!/bin/sh
+# MinUI Zero: the 2601 network.sh path the frontend and Settings call, on muOS 2606.
+N=/opt/muos/script/init/async/S02network.sh
+case "$1" in
+connect)
+	. /opt/muos/script/var/func.sh
+	SSID=$(GET_VAR "config" "network/ssid")
+	PASS=$(GET_VAR "config" "network/pass")
+	[ -n "$SSID" ] || { echo "network.sh: no SSID configured (wifi.txt)"; exit 1; }
+	mkdir -p "$MUOS_STORE_DIR/network"
+	(umask 077; printf "[network]\nssid=%s\npass=%s\ntype=dhcp\n" "$SSID" "$PASS" >"$MUOS_STORE_DIR/network/minui-zero.ini")
+	exec "$N" connect minui-zero
+	;;
+*) exec "$N" "$@" ;;
+esac
+NETSH
+chmod +x "$M/script/system/network.sh"
+sh -n "$M/script/system/network.sh" || fail "network.sh shim does not parse"
 
 echo "  charge mode boots straight to MinUI (its charging screen shows the live percentage)"
 printf '#!/bin/sh\n# MinUI Zero: muxcharge is stripped; MinUI renders the charge screen itself.\nexit 0\n' > "$M/script/device/charge.sh"
