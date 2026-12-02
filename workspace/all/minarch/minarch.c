@@ -6436,9 +6436,10 @@ static void Menu_loop(void) {
 
 		// The device's F keys step brightness in this menu whatever the game binds them to, as at
 		// the launcher (keymon). MENU+F is left alone there too.
-		if (BTN_ID_BRIGHTNESS_DOWN!=BTN_ID_NONE && !PAD_isPressed(BTN_MENU)) {
-			if (PAD_justRepeated(1 << BTN_ID_BRIGHTNESS_DOWN)) Brightness_step(-1);
-			else if (PAD_justRepeated(1 << BTN_ID_BRIGHTNESS_UP)) Brightness_step(1);
+		int fkey_down = BTN_ID_BRIGHTNESS_DOWN, fkey_up = BTN_ID_BRIGHTNESS_UP; // BTN_ID_NONE off TrimUI
+		if (fkey_down!=BTN_ID_NONE && !PAD_isPressed(BTN_MENU)) {
+			if (PAD_justRepeated(1 << fkey_down)) Brightness_step(-1);
+			else if (PAD_justRepeated(1 << fkey_up)) Brightness_step(1);
 		}
 
 		PWR_update(&dirty, &show_setting, Menu_beforeSleep, Menu_afterSleep);
