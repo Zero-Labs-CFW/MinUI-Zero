@@ -2732,6 +2732,16 @@ static void zero_ftv2_core_leave(int parked) {
 #endif
 }
 
+// One brightness step (dir -1 or +1), clamped and written only on change, then the slider
+static void Brightness_step(int dir) {
+	int b = GetBrightness(); // signed: night steps go below 0
+	int to = b + dir;
+	if (to<BRIGHTNESS_MIN) to = BRIGHTNESS_MIN;
+	if (to>BRIGHTNESS_MAX) to = BRIGHTNESS_MAX;
+	if (to!=b) SetBrightness(to);
+	PWR_showBrightness();
+}
+
 // The per-frame input tick: poll hardware, handle power/menu/FF/shortcuts, compute `buttons`.
 // On the plain path this runs from the libretro input_poll callback. At depth-2 it runs on
 // MAIN before a grant; core entries below route through the parked service channel.
@@ -2801,12 +2811,7 @@ static void input_tick(void) {
 				// on that key (which resolution does not count, its mod differs) and to the menu itself
 				if (!mapping->mod && PAD_isPressed(BTN_MENU)) continue;
 				if (PAD_justRepeated(btn)) { // set on the press too, then while held
-					int b = GetBrightness(); // signed: night steps go below 0
-					int to = b + (i==SHORTCUT_BRIGHTNESS_UP ? 1 : -1);
-					if (to<BRIGHTNESS_MIN) to = BRIGHTNESS_MIN;
-					if (to>BRIGHTNESS_MAX) to = BRIGHTNESS_MAX;
-					if (to!=b) SetBrightness(to);
-					PWR_showBrightness();
+					Brightness_step(i==SHORTCUT_BRIGHTNESS_UP ? 1 : -1);
 					if (mapping->mod) ignore_menu = 1;
 				}
 			}
@@ -6308,6 +6313,13 @@ static void Menu_loop(void) {
 				break;
 			}
 			if (!show_menu) break;
+		}
+
+		// The device's F keys step brightness in this menu whatever the game binds them to, as at
+		// the launcher (keymon). MENU+F is left alone there too.
+		if (BTN_ID_BRIGHTNESS_DOWN!=BTN_ID_NONE && !PAD_isPressed(BTN_MENU)) {
+			if (PAD_justRepeated(1 << BTN_ID_BRIGHTNESS_DOWN)) Brightness_step(-1);
+			else if (PAD_justRepeated(1 << BTN_ID_BRIGHTNESS_UP)) Brightness_step(1);
 		}
 
 		PWR_update(&dirty, &show_setting, Menu_beforeSleep, Menu_afterSleep);
