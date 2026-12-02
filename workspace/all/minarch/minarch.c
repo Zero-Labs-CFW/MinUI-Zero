@@ -5241,6 +5241,14 @@ static int OptionShortcuts_bind(MenuList* list, int i) {
 		GFX_sync();
 		hdmimon();
 	}
+	// One key, one shortcut: the new binding takes the key from any other shortcut on it
+	for (int j=0; config.shortcuts[j].name; j++) {
+		ButtonMapping* other = &config.shortcuts[j];
+		if (j==item->id || other->local!=button->local || other->mod!=button->mod) continue;
+		other->local = BTN_ID_NONE;
+		other->mod = 0;
+		list->items[j].value = 0;
+	}
 	OptionShortcuts_resolve(list);
 	return MENU_CALLBACK_NEXT_ITEM;
 }
