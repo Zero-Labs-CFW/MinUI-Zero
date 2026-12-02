@@ -2765,7 +2765,9 @@ static void input_tick(void) {
 	}
 	
 	static int toggled_ff_on = 0; // this logic only works because TOGGLE_FF is before HOLD_FF in the menu...
+	int ff_toggled = 0; // a Toggle FF press/release ends the upstream rows for this frame, the brightness rows still run
 	for (int i=0; i<SHORTCUT_COUNT; i++) {
+		if (ff_toggled && i<SHORTCUT_BRIGHTNESS_DOWN) continue;
 		ButtonMapping* mapping = &config.shortcuts[i];
 		if (mapping->local < 0) continue; // not bound (1 << -1 is UB)
 		int btn = 1 << mapping->local;
@@ -2775,11 +2777,11 @@ static void input_tick(void) {
 				if (PAD_justPressed(btn)) {
 					toggled_ff_on = setFastForward(!fast_forward);
 					if (mapping->mod) ignore_menu = 1;
-					break;
+					ff_toggled = 1;
 				}
 				else if (PAD_justReleased(btn)) {
 					if (mapping->mod) ignore_menu = 1;
-					break;
+					ff_toggled = 1;
 				}
 			}
 			else if (i==SHORTCUT_HOLD_FF) {
