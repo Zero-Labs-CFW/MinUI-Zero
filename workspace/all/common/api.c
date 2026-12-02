@@ -599,6 +599,15 @@ int GFX_truncateText(TTF_Font* font, const char* in_name, char* out_name, int ma
 	
 	return text_width;
 }
+// GFX_truncateText copies its input whole, so a line must fit the caller's buffer first: the last
+// wrapped line keeps all the remaining text, and a long core option info overflowed MAX_PATH.
+// Cuts on a UTF-8 character boundary; the cut line is still too wide, so it still gets its "..."
+static void clipLine(char* line, int size) {
+	if ((int)strlen(line) < size) return;
+	int p = size-1;
+	while (p > 0 && (((unsigned char)line[p]) & 0xC0) == 0x80) p--;
+	line[p] = '\0';
+}
 int GFX_wrapText(TTF_Font* font, char* str, int max_width, int max_lines) {
 	if (!str) return 0;
 	
@@ -609,6 +618,7 @@ int GFX_wrapText(TTF_Font* font, char* str, int max_width, int max_lines) {
 	
 	TTF_SizeUTF8(font, line, &line_width, NULL);
 	if (line_width<=max_width) {
+		clipLine(line, sizeof(buffer));
 		line_width = GFX_truncateText(font,line,buffer,max_width,0);
 		strcpy(line,buffer);
 		return line_width;
@@ -653,7 +663,8 @@ int GFX_wrapText(TTF_Font* font, char* str, int max_width, int max_lines) {
 		}
 		i += 1;
 	}
-	
+
+	clipLine(line, sizeof(buffer));
 	line_width = GFX_truncateText(font,line,buffer,max_width,0);
 	strcpy(line,buffer);
 	
