@@ -150,6 +150,13 @@ extern int is_brickpro;
 #define BTN_MOD_BRIGHTNESS 	BTN_MENU
 #define BTN_MOD_PLUS 		BTN_PLUS
 #define BTN_MOD_MINUS 		BTN_MINUS
+// F1/F2 step brightness at the menu (keymon); minui hands these to PWR_setBrightnessKeys so the
+// slider shows while one is held. keymon steps only while FKEYS_PID_PATH names a live minui.
+#define BTN_BRIGHTNESS_KEYS	(is_brickpro ? (BTN_F1|BTN_F2) : is_brick ? (BTN_L3|BTN_R3) : BTN_NONE)
+#define FKEYS_PID_PATH "/tmp/minui-fkeys" // = keymon.c MENU_PID_PATH
+// In games F1/F2 are the default Brightness Down/Up shortcuts (minarch sees the Brick's as L3/R3)
+#define BTN_ID_BRIGHTNESS_DOWN	(is_brickpro ? BTN_ID_F1 : is_brick ? BTN_ID_L3 : BTN_ID_NONE)
+#define BTN_ID_BRIGHTNESS_UP	(is_brickpro ? BTN_ID_F2 : is_brick ? BTN_ID_R3 : BTN_ID_NONE)
 
 ///////////////////////////////
 

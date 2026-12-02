@@ -10,6 +10,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <poll.h>
+#include <errno.h>
 
 #include <msettings.h>
 
@@ -40,6 +41,7 @@
 #define REPEAT		2
 
 #define MUTE_STATE_PATH "/sys/class/gpio/gpio243/value"
+#define MENU_PID_PATH "/tmp/minui-fkeys" // = FKEYS_PID_PATH (platform.h): minui's pid while the menu is up
 
 #define INPUT_COUNT 4
 static int inputs[INPUT_COUNT] = {};
@@ -56,6 +58,34 @@ static int getInt(char* path) {
 		fclose(file);
 	}
 	return i;
+}
+
+// MENU+Vol and the Brick's F1/F2 both land here. Clamped rather than refused, so a stored value
+// outside the range moves back into it; no write at a limit.
+static void brightness_step(int dir) {
+	int b = GetBrightness(); // signed: night steps go below 0
+	int to = b + dir;
+	if (to<BRIGHTNESS_MIN) to = BRIGHTNESS_MIN;
+	if (to>BRIGHTNESS_MAX) to = BRIGHTNESS_MAX;
+	if (to!=b) SetBrightness(to);
+}
+
+// F1/F2 only step brightness while the menu is in front. In a game they are a minarch Shortcut
+// (bindable, yields to other bindings), and in Tools/ports they stay plain keys. Read on a press
+// only, never polled. A crashed minui leaves the file behind: its pid is dead (no step), or reused
+// by another program, which the comm check catches.
+static int menu_is_up(void) {
+	int pid = getInt(MENU_PID_PATH);
+	if (pid<=0) return 0;
+	if (kill(pid, 0)!=0 && errno!=EPERM) return 0;
+	char path[32];
+	char comm[16] = {0};
+	sprintf(path, "/proc/%i/comm", pid);
+	FILE* file = fopen(path, "r");
+	if (!file) return 0;
+	if (!fgets(comm, sizeof(comm), file)) comm[0] = '\0';
+	fclose(file);
+	return strncmp(comm, "minui.elf", 9)==0;
 }
 
 static pthread_t mute_pt;
@@ -102,7 +132,13 @@ int main (int argc, char *argv[]) {
 	// gate is the first thing to revert.
 	char* device = getenv("DEVICE");
 	int is_brickpro = device && strcmp(device, "brickpro")==0;
-	if (device && (strcmp(device, "brick")==0 || is_brickpro)) {
+	int is_brick = device && strcmp(device, "brick")==0;
+	// F1/F2 = brightness down/up. The Brick sends them as BTN_THUMBL/THUMBR (platform.h JOY_L3/R3);
+	// on the Brick Pro those are real stick clicks and its F keys are KEY_F1/KEY_F2. 0 never arrives.
+	int fkey_down = 0, fkey_up = 0;
+	if (is_brickpro) { fkey_down = KEY_F1; fkey_up = KEY_F2; }
+	else if (is_brick) { fkey_down = BTN_THUMBL; fkey_up = BTN_THUMBR; }
+	if (is_brick || is_brickpro) {
 		// The BRICK reads its boot state from the GPIO, which is the truth there (hardware mute).
 		// The BRICK PRO must NOT: gpio243 reads a permanent 0 on it, so trusting it would boot
 		// muted-as-unmuted whenever the switch is already engaged at power-on. Input events are
@@ -154,6 +190,7 @@ int main (int argc, char *argv[]) {
 	uint32_t input;
 	uint32_t val;
 	uint32_t menu_pressed = 0;
+	uint32_t mode_pressed = 0; // MENU alone (CODE_MENU2), = BTN_MENU in PWR_update; menu_pressed also has SELECT/START
 	
 	uint32_t up_pressed = 0;
 	uint32_t up_just_pressed = 0;
@@ -162,6 +199,10 @@ int main (int argc, char *argv[]) {
 	uint32_t down_pressed = 0;
 	uint32_t down_just_pressed = 0;
 	uint32_t down_repeat_at = 0;
+
+	int fkey_dir = 0; // held F key: -1 down, 1 up, 0 none
+	int fkey_held = 0; // physically down: bit 0 = down key, bit 1 = up key
+	uint32_t fkey_repeat_at = 0;
 	
 	uint32_t now;   // `then` is gone: nothing reads a loop-cadence timestamp any more (see the note below)
 	uint32_t ev_ms;
@@ -186,11 +227,12 @@ int main (int argc, char *argv[]) {
 		// block until input arrives; wake early only to drive key-repeat
 		// (was a 60hz usleep busy-wait — ~60 wakeups/sec forever, kept a core out of deep idle)
 		int timeout = -1;
-		if (up_pressed || down_pressed) {
+		if (up_pressed || down_pressed || fkey_dir) {
 			gettimeofday(&tod, NULL);
 			now = tod.tv_sec * 1000 + tod.tv_usec / 1000;
-			uint32_t at = up_pressed ? up_repeat_at : down_repeat_at;
-			if (down_pressed && (!up_pressed || down_repeat_at<at)) at = down_repeat_at;
+			uint32_t at = up_pressed ? up_repeat_at : down_pressed ? down_repeat_at : fkey_repeat_at;
+			if (down_pressed && down_repeat_at<at) at = down_repeat_at;
+			if (fkey_dir && fkey_repeat_at<at) at = fkey_repeat_at;
 			timeout = (at>now) ? (int)(at-now) : 0;
 			if (timeout>100) timeout = 100;
 		}
@@ -229,10 +271,14 @@ int main (int argc, char *argv[]) {
 					// evidence of the gap -- then drop the stale event. Fresh events later in this
 					// same batch still register normally against the cleared state.
 					menu_pressed = 0;
+					mode_pressed = 0;
 					up_pressed = up_just_pressed = 0;
 					down_pressed = down_just_pressed = 0;
 					up_repeat_at = 0;
 					down_repeat_at = 0;
+					fkey_dir = 0;
+					fkey_held = 0;
+					fkey_repeat_at = 0;
 					continue;
 				}
 				val = ev.value;
@@ -249,11 +295,33 @@ int main (int argc, char *argv[]) {
 				}
 				if (( ev.type != EV_KEY ) || ( val > REPEAT )) continue;
 				printf("code: %i (%i)\n", ev.code, val); fflush(stdout);
+				if (fkey_down && (ev.code==fkey_down || ev.code==fkey_up) && val!=REPEAT) {
+					int dir = ev.code==fkey_down ? -1 : 1;
+					int bit = dir<0 ? 1 : 2;
+					if (val==PRESSED) {
+						fkey_held |= bit;
+						// Only at the menu, and the hold repeats only if this press was taken.
+						// MENU+F1/F2 stays free: MENU gates each step, never the hold, so pressing
+						// or releasing MENU mid-hold matches the slider check in PWR_update
+						if (menu_is_up()) {
+							if (!mode_pressed) brightness_step(dir);
+							fkey_dir = dir;
+							fkey_repeat_at = now + 300;
+						}
+						else fkey_dir = 0;
+					}
+					else {
+						fkey_held &= ~bit;
+						// the other F key still down takes the hold back (the repeat tick re-checks the menu)
+						if (fkey_dir==dir) fkey_dir = (fkey_held & (3^bit)) ? -dir : 0;
+					}
+				}
 				switch (ev.code) {
 					case CODE_MENU0:
 					case CODE_MENU1:
 					case CODE_MENU2:
 						menu_pressed = val;
+						if (ev.code==CODE_MENU2) mode_pressed = val;
 					break;
 					break;
 					case CODE_PLUS:
@@ -273,8 +341,7 @@ int main (int argc, char *argv[]) {
 		if (up_just_pressed || (up_pressed && now>=up_repeat_at)) {
 			if (menu_pressed) {
 				printf("brightness up\n"); fflush(stdout);
-				int b = GetBrightness(); // signed: night steps go below 0, and val is uint32_t
-				if (b<BRIGHTNESS_MAX) SetBrightness(b+1);
+				brightness_step(1);
 			}
 			else {
 				printf("volume up\n"); fflush(stdout);
@@ -289,8 +356,7 @@ int main (int argc, char *argv[]) {
 		if (down_just_pressed || (down_pressed && now>=down_repeat_at)) {
 			if (menu_pressed) {
 				printf("brightness down\n"); fflush(stdout);
-				int b = GetBrightness(); // signed: as a uint32_t, val > -3 was never true and brightness down died
-				if (b>BRIGHTNESS_MIN) SetBrightness(b-1);
+				brightness_step(-1);
 			}
 			else {
 				printf("volume down\n"); fflush(stdout);
@@ -300,6 +366,12 @@ int main (int argc, char *argv[]) {
 			
 			if (down_just_pressed) down_just_pressed = 0;
 			else down_repeat_at += 100;
+		}
+
+		if (fkey_dir && now>=fkey_repeat_at) {
+			if (!menu_is_up()) fkey_dir = 0; // the menu launched something mid-hold
+			else if (!mode_pressed) brightness_step(fkey_dir);
+			fkey_repeat_at = now + 100; // re-based, not +=: a hold across sleep must not burst on wake
 		}
 	}
 	

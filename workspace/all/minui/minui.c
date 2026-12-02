@@ -1570,6 +1570,9 @@ static void fill_rrect(SDL_Surface* dst, int x, int y, int w, int h, int r, SDL_
 // whole charge (autosleep is disabled while charging). Instead: near-dark screen, big
 // battery percentage, refreshed once a minute. Any button (or unplugging) returns.
 static void ChargingScreen(SDL_Surface* screen) {
+#ifdef FKEYS_PID_PATH
+	unlink(FKEYS_PID_PATH); // keymon must not step under us: any press here exits and restores brightness
+#endif
 	int old_brightness = GetBrightness();
 	SetBrightness(old_brightness < 0 ? old_brightness : 0); // dim, never brighter than a night step; restored on exit
 	uint32_t rendered_at = 0;
@@ -1635,6 +1638,9 @@ static void ChargingScreen(SDL_Surface* screen) {
 		SDL_Delay(100);
 	}
 	SetBrightness(old_brightness);
+#ifdef FKEYS_PID_PATH
+	putInt(FKEYS_PID_PATH, getpid());
+#endif
 }
 
 int main (int argc, char *argv[]) {
@@ -1659,6 +1665,10 @@ int main (int argc, char *argv[]) {
 	
 	simple_mode = exists(SIMPLE_MODE_PATH);
 
+#ifdef FKEYS_PID_PATH
+	putInt(FKEYS_PID_PATH, getpid()); // keymon steps brightness on F1/F2 only while this names us
+#endif
+
 	LOG_info("MinUI\n");
 	InitSettings();
 	UIMARK("settings");
@@ -1674,6 +1684,7 @@ int main (int argc, char *argv[]) {
 	if (boot_timing) LOG_info("- input init: %lu\n", SDL_GetTicks() - main_begin);
 	
 	PWR_init();
+	PWR_setBrightnessKeys(BTN_BRIGHTNESS_KEYS); // after GFX_init: tg5040 reads the model there
 	if (!HAS_POWER_BUTTON && !simple_mode) PWR_disableSleep();
 	if (boot_timing) LOG_info("- power init: %lu\n", SDL_GetTicks() - main_begin);
 	
@@ -2181,6 +2192,9 @@ int main (int argc, char *argv[]) {
 	zero_trace("ui.loop_exit");
 	if (version) SDL_FreeSurface(version);
 
+#ifdef FKEYS_PID_PATH
+	unlink(FKEYS_PID_PATH);
+#endif
 	Menu_quit();
 	PWR_quit();
 	PAD_quit();

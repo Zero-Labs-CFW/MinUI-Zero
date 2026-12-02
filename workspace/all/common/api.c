@@ -2733,6 +2733,18 @@ int PWR_ignoreSettingInput(int btn, int show_setting) {
 	return show_setting && (btn==BTN_MOD_PLUS || btn==BTN_MOD_MINUS);
 }
 
+// Keys that step brightness outside this process (keymon, at the menu only): the slider shows while
+// one is held. Set by the app, not compiled in, so only the program keymon serves shows it.
+static int pwr_brightness_keys = BTN_NONE;
+void PWR_setBrightnessKeys(int btn_mask) {
+	pwr_brightness_keys = btn_mask;
+}
+// The app stepped brightness itself (minarch's Brightness shortcuts): show the slider next update
+static int pwr_show_brightness = 0;
+void PWR_showBrightness(void) {
+	pwr_show_brightness = 1;
+}
+
 void PWR_update(int* _dirty, int* _show_setting, PWR_callback_t before_sleep, PWR_callback_t after_sleep) {
 	int dirty = _dirty ? *_dirty : 0;
 	int show_setting = _show_setting ? *_show_setting : 0;
@@ -2868,6 +2880,15 @@ void PWR_update(int* _dirty, int* _show_setting, PWR_callback_t before_sleep, PW
 		else {
 			show_setting = 2;
 		}
+	}
+	if (pwr_brightness_keys && PAD_isPressed(pwr_brightness_keys) && !PAD_isPressed(BTN_MENU)) { // keymon skips MENU+F too
+		setting_shown_at = now;
+		show_setting = 1;
+	}
+	if (pwr_show_brightness) {
+		pwr_show_brightness = 0;
+		setting_shown_at = now;
+		show_setting = 1;
 	}
 	
 	int muted = GetMute();
