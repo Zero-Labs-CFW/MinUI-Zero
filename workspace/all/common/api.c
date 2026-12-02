@@ -1282,6 +1282,15 @@ int GFX_blitButtonGroup(char** pairs, int primary, SDL_Surface* dst, int align_r
 }
 
 #define MAX_TEXT_LINES 16
+// Each line is copied into a fixed char line[256]: a line can be longer (no caller wraps it to a byte
+// count, and past MAX_TEXT_LINES the last entry holds all the remaining text), so cut it on a UTF-8
+// character boundary like clipLine. Lines that fit are copied unchanged
+static int clipLen(const char* str, int len, int size) {
+	if (len<size) return len;
+	len = size-1;
+	while (len>0 && (((unsigned char)str[len]) & 0xC0)==0x80) len--;
+	return len;
+}
 void GFX_sizeText(TTF_Font* font, char* str, int leading, int* w, int* h) {
 	char* lines[MAX_TEXT_LINES];
 	int count = 0;
@@ -1299,13 +1308,14 @@ void GFX_sizeText(TTF_Font* font, char* str, int leading, int* w, int* h) {
 	for (int i=0; i<count; i++) {
 		int len;
 		if (i+1<count) {
-			len = lines[i+1]-lines[i]-1;
+			len = clipLen(lines[i], lines[i+1]-lines[i]-1, sizeof(line));
 			if (len) strncpy(line, lines[i], len);
 			line[len] = '\0';
 		}
 		else {
-			len = strlen(lines[i]);
-			strcpy(line, lines[i]);
+			len = clipLen(lines[i], strlen(lines[i]), sizeof(line));
+			strncpy(line, lines[i], len);
+			line[len] = '\0';
 		}
 		
 		if (len) {
@@ -1336,13 +1346,14 @@ void GFX_blitText(TTF_Font* font, char* str, int leading, SDL_Color color, SDL_S
 	for (int i=0; i<count; i++) {
 		int len;
 		if (i+1<count) {
-			len = lines[i+1]-lines[i]-1;
+			len = clipLen(lines[i], lines[i+1]-lines[i]-1, sizeof(line));
 			if (len) strncpy(line, lines[i], len);
 			line[len] = '\0';
 		}
 		else {
-			len = strlen(lines[i]);
-			strcpy(line, lines[i]);
+			len = clipLen(lines[i], strlen(lines[i]), sizeof(line));
+			strncpy(line, lines[i], len);
+			line[len] = '\0';
 		}
 		
 		if (len) {
