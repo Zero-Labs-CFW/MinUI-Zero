@@ -85,6 +85,18 @@ S02="$M/script/init/async/S02network.sh"
 sed -i 's|^\([[:space:]]*\)start) DO_START start ;;$|\1start) exit 0 ;; # MinUI Zero: the frontend connects on demand|' "$S02"
 need "$S02" "MinUI Zero: the frontend connects on demand" "S02network.sh boot start did not land"
 
+# INPUT. 2606 starts muinput on the H700 boards (device/module.sh load): it grabs the pad, republishes it as
+# a virtual "muOS-Keys" device with muOS's own MENU handling, then unbinds the raw dierct-keys-polled driver.
+# MinUI then read the virtual pad and MENU did nothing in games (Plus, 2026-12-02). MinUI reads the raw pad,
+# as on 2601: no muinput, no unbind. The same block loads the WiFi driver at every boot; it loads on demand.
+MS="$M/script/device/module.sh"
+sed -i 's|^\([[:space:]]*\)/opt/muos/frontend/muinput &$|\1true # MinUI Zero: no muinput (MinUI reads the raw pad)|' "$MS"
+sed -i 's|^\([[:space:]]*\)H700_ISOLATION_ATTEMPT=0$|\1H700_ISOLATION_ATTEMPT=50 # MinUI Zero: keep the raw key driver bound|' "$MS"
+sed -i 's|^\([[:space:]]*\)\[ "\$HAS_NETWORK" -eq 1 \] \&\& modprobe -q "\$NET_NAME"$|\1true # MinUI Zero: WiFi driver loads on demand|' "$MS"
+grep -q "^[[:space:]]*/opt/muos/frontend/muinput &" "$MS" && fail "module.sh still starts muinput"
+need "$MS" "keep the raw key driver bound" "raw key driver unbind not neutralised in module.sh"
+need "$MS" "WiFi driver loads on demand" "boot WiFi load not removed from module.sh"
+
 echo "  audio: ALSA straight to the codec (no pipewire)"
 cat > "$R/etc/asound.conf" <<"ASOUND"
 pcm.!default {
