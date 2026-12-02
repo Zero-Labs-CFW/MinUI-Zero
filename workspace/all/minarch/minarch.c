@@ -2817,6 +2817,7 @@ static void input_tick(void) {
 	buttons = 0;
 	for (int i=0; config.controls[i].name; i++) {
 		ButtonMapping* mapping = &config.controls[i];
+		if (mapping->local < 0) continue; // not bound (1 << -1 is UB)
 		int btn = 1 << mapping->local;
 		if (btn==BTN_NONE) continue; // present buttons can still be unbound
 		if (gamepad_type==0) {
@@ -5153,7 +5154,8 @@ int OptionControls_bind(MenuList* list, int i) {
 		PAD_poll();
 		
 		// NOTE: off by one because of the initial NONE value
-		for (int id=0; id<=LOCAL_BUTTON_COUNT; id++) {
+		// (start at 1: NONE can't be pressed, and 1 << -1 is UB)
+		for (int id=1; id<=LOCAL_BUTTON_COUNT; id++) {
 			if (PAD_justPressed(1 << (id-1))) {
 				item->value = id;
 				button->local = id - 1;
@@ -5266,7 +5268,8 @@ static int OptionShortcuts_bind(MenuList* list, int i) {
 		PAD_poll();
 		
 		// NOTE: off by one because of the initial NONE value
-		for (int id=0; id<=LOCAL_BUTTON_COUNT; id++) {
+		// (start at 1: NONE can't be pressed, and 1 << -1 is UB)
+		for (int id=1; id<=LOCAL_BUTTON_COUNT; id++) {
 			if (PAD_justPressed(1 << (id-1))) {
 				item->value = id;
 				button->local = id - 1;
