@@ -377,11 +377,21 @@ _running readahead || { ( nice -n 19 sh -c '
 # every process still using it except this shell, which runs from the card (never done for root), and remount it
 # read-only; a mount that refuses stays as it was, and a 15 s backstop cuts power if a remount hangs. cd / first:
 # this script runs from its pak folder, and that cwd alone would hold the card.
+# BaseOS is different: its poweroff records the request and init's shutdown (rcK) runs axp-off, which cuts power at
+# the PMIC once every persistent filesystem is read-only. `poweroff -f` skips init, so rcK never runs and the device
+# restarts instead; there it is a bare poweroff (the backstop too), with no register write and no halt.sh. The
+# remounts below still run first, which is what axp-off checks for. Our stderr may be a card file (BaseOS entry,
+# System/launch_frontend.sh), and a file open for writing refuses the read-only remount: drop it before anything forks.
 power_off() {
 	[ "$(date +%Y)" -ge 2025 ] && date +'%F %T' > "$DATETIME_PATH" 2>/dev/null
 	sync
 	cd /
-	( sleep 15; echo 0x1801 > /sys/class/axp/axp_reg; poweroff -f ) >/dev/null 2>&1 &
+	exec >/dev/null 2>&1
+	if [ -n "$BASEOS" ]; then
+		( sleep 15; poweroff ) >/dev/null 2>&1 &
+	else
+		( sleep 15; echo 0x1801 > /sys/class/axp/axp_reg; poweroff -f ) >/dev/null 2>&1 &
+	fi
 	_bs=$!
 	# The backstop forks from this card-run shell and inherits its open script fd, so fuser lists it (and its
 	# sleep) as a card user: spare both. Killing the subshell left a hung remount with no power cut; killing
@@ -394,6 +404,11 @@ power_off() {
 		for _t in 1 2 3; do mount -o remount,ro "$_m" 2>/dev/null && break; sleep 1; done   # a killed writer exits a moment later
 	done
 	sync
+	if [ -n "$BASEOS" ]; then
+		poweroff
+		sleep 30   # init's shutdown kills this shell long before this ends
+		poweroff -f   # only when init never took the request: a restart beats a menu on a read-only card
+	fi
 	echo 0x1801 > /sys/class/axp/axp_reg 2>/dev/null
 	[ -x /opt/muos/script/system/halt.sh ] && /opt/muos/script/system/halt.sh poweroff 2>/dev/null
 	poweroff -f
