@@ -13,15 +13,25 @@
 # this path.
 # Things the OS layer owns and this script must NOT duplicate: wifi, ssh, kernel modules, mounts.
 
+# BaseOS (pvaibhav/BaseOS) runs this as its generic frontend (card System/launch_frontend.sh). It owns the
+# loader, kernel, display config, radio bring-up and the power cut; everything BaseOS-only below keys on this.
+BASEOS=; [ -f /etc/baseos-release ] && BASEOS=1
+
 # --- where is the card? muOS mounts it at /mnt/mmc; a bare OS layer may use /mnt/sdcard --------
 if [ -d /mnt/mmc/.system/h700 ]; then
-	export SDCARD_PATH="/mnt/mmc"
+	SDCARD_PATH="/mnt/mmc"
 elif [ -d /mnt/sdcard/.system/h700 ]; then
-	export SDCARD_PATH="/mnt/sdcard"
+	SDCARD_PATH="/mnt/sdcard"
 else
 	# last resort: resolve from our own location, so an unknown mount point still works
-	export SDCARD_PATH="$(cd "$(dirname "$0")/../../../.." 2>/dev/null && pwd)"
+	SDCARD_PATH="$(cd "$(dirname "$0")/../../../.." 2>/dev/null && pwd)"
 fi
+# The binaries are built for /mnt/SDCARD (platform.h), the scene's canonical card path that community paks
+# hardcode too (NextUI HOOKS.md). BaseOS links it to its mount; elsewhere link it here, only when the name is free.
+# Every path below then uses it, so a rom path handed to minarch matches the prefix it strips.
+[ -e /mnt/SDCARD ] || ln -s "$SDCARD_PATH" /mnt/SDCARD 2>/dev/null
+[ -d /mnt/SDCARD/.system/h700 ] && SDCARD_PATH="/mnt/SDCARD"
+export SDCARD_PATH
 
 export PLATFORM="h700"
 
@@ -273,12 +283,6 @@ WIFI_TXT="$SDCARD_PATH/wifi.txt"
 			[ -n "$C" ] && [ -f "$CORES_PATH/$C" ] && cat "$CORES_PATH/$C" > /dev/null 2>&1
 	fi
 ' >/dev/null 2>&1 ) &
-
-# --- community pak compat ---------------------------------------------------------------------
-# The scene's canonical mount is /mnt/SDCARD and paks hardcode it constantly (NextUI HOOKS.md
-# documents that literal path). Ours is elsewhere, so a hardcoded pak would write into a
-# nonexistent tree and silently do nothing. Only when the real mount exists and the name is free.
-[ -d "$SDCARD_PATH" ] && [ ! -e /mnt/SDCARD ] && ln -s "$SDCARD_PATH" /mnt/SDCARD 2>/dev/null
 
 # --- power off ---------------------------------------------------------------------------------
 # The AXP register write is how this board actually powers down; a plain poweroff reboots it.
