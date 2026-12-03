@@ -179,7 +179,9 @@ _pin() { # <gpio> <low|high>
 	fi
 }
 # the board's pins column in boards.txt (RG40XX H/V: 133 and 263 low; RG35XX SP: 210 high)
-for _p in $(sh "$SYSTEM_PATH/bin/board" pins 2>/dev/null | tr , ' '); do
+# Not on BaseOS: it boots each board's own stock kernel and device tree, which set these pins themselves (the reason
+# this block exists is that our image runs the Plus kernel on every board). Unverified per board there.
+[ -n "$BASEOS" ] || for _p in $(sh "$SYSTEM_PATH/bin/board" pins 2>/dev/null | tr , ' '); do
 	[ "$_p" = - ] || _pin "${_p%%:*}" "${_p#*:}"
 done
 
