@@ -115,5 +115,12 @@ touch "$STAGE/.metadata_never_index"
 find "$STAGE" -name '.DS_Store' -delete
 find "$STAGE" -name '.keep' -delete
 
-( cd "$STAGE" && zip -qr "$REPO/releases/$NAME.zip" System .system Tools Roms Saves Bios wifi.txt.example .metadata_never_index )
-echo "h700 BaseOS payload: releases/$NAME.zip"
+# Without SDL2 the menu cannot load and BaseOS powers the device off after five failed starts: such a zip is a
+# dev artifact and stays out of ./releases.
+DEST="$REPO/releases"
+if [ ! -f "$STAGE/.system/h700/lib/libSDL2-2.0.so.0" ] || [ ! -f "$STAGE/.system/h700/lib/libSDL2_image-2.0.so.0" ]; then
+	echo "WARNING: SDL2/SDL2_image not bundled; this payload does not start on a stock BaseOS. Writing a NOLIBS zip to $OUT."
+	NAME="$NAME-NOLIBS"; DEST="$OUT"
+fi
+( cd "$STAGE" && zip -qr "$DEST/$NAME.zip" System .system Tools Roms Saves Bios wifi.txt.example .metadata_never_index )
+echo "h700 BaseOS payload: $DEST/$NAME.zip"

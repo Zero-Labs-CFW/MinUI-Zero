@@ -381,9 +381,10 @@ _running readahead || { ( nice -n 19 sh -c '
 # this script runs from its pak folder, and that cwd alone would hold the card.
 # BaseOS is different: its poweroff records the request and init's shutdown (rcK) runs axp-off, which cuts power at
 # the PMIC once every persistent filesystem is read-only. `poweroff -f` skips init, so rcK never runs and the device
-# restarts instead; there it is a bare poweroff (the backstop too), with no register write and no halt.sh. The
-# remounts below still run first, which is what axp-off checks for. Our stderr may be a card file (BaseOS entry,
-# System/launch_frontend.sh), and a file open for writing refuses the read-only remount: drop it before anything forks.
+# restarts instead; there it is a bare poweroff (the backstop too), with no register write and no halt.sh. Only the
+# card is remounted here on BaseOS: / and /data are its own, rcK still writes /data/random-seed, and axp-off remounts
+# what is left. Our stderr may be a card file (BaseOS entry, System/launch_frontend.sh), and a file open for writing
+# refuses the read-only remount: drop it before anything forks.
 power_off() {
 	[ "$(date +%Y)" -ge 2025 ] && date +'%F %T' > "$DATETIME_PATH" 2>/dev/null
 	sync
@@ -402,6 +403,7 @@ power_off() {
 	for _m in $(awk '$1 ~ /^\/dev\// && $3 ~ /^(ext2|ext3|ext4|vfat|msdos|exfat)$/ && $4 !~ /^ro(,|$)/ {
 			if (!($1 in t) || length($2) < length(t[$1])) t[$1] = $2 }
 		END { for (d in t) if (t[d] != "/") print t[d]; for (d in t) if (t[d] == "/") print t[d] }' /proc/mounts 2>/dev/null); do
+		[ -n "$BASEOS" ] && { [ "$_m" = / ] || [ "$_m" = /data ]; } && continue
 		[ "$_m" = / ] || for _p in $(fuser -m "$_m" 2>/dev/null); do _spare "$_p" || kill -9 "$_p" 2>/dev/null; done
 		for _t in 1 2 3; do mount -o remount,ro "$_m" 2>/dev/null && break; sleep 1; done   # a killed writer exits a moment later
 	done

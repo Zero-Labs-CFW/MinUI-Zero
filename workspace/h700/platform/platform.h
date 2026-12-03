@@ -203,7 +203,7 @@ extern int h700_row_pitch;
 ///////////////////////////////
 
 // /mnt/SDCARD, the scene's canonical card path. BaseOS links it to its /mnt/sdcard mount; on our own
-// image (card at /mnt/mmc) MinUI.pak/launch.sh creates the same link before any binary runs.
+// image (card at /mnt/mmc) tools/h700-strip/minui-frontend.sh creates the same link before any binary runs.
 #define SDCARD_PATH "/mnt/SDCARD"
 #define MUTE_VOLUME_RAW 0
 

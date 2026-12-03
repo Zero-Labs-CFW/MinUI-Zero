@@ -598,7 +598,7 @@ wait_for_system() {
 AUTO_RESUME="$SHARED_USERDATA_PATH/.minui/auto_resume.txt"
 if [ -f "$AUTO_RESUME" ]; then
 	_rel=$(head -1 "$AUTO_RESUME" 2>/dev/null)
-	_rom="$SDCARD_PATH$_rel"
+	_rom="/mnt/SDCARD$_rel"   # the compiled SDCARD_PATH (platform.h): minarch strips that prefix, and the link exists by now
 	# The tag as getEmuName (utils.c) reads it: the first folder under Roms, the part inside its last
 	# "(...)", else the whole name (bare "Roms/GB/"). Never the rom's own subfolder: a game in
 	# "Roms/Game Boy Advance (GBA)/Hacks (GB)/" belongs to GBA.

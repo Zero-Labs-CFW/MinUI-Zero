@@ -34,11 +34,12 @@ if [ -x /opt/muos/script/system/network.sh ] && [ -f /opt/muos/script/var/func.s
 	( /opt/muos/script/system/network.sh connect >> "$LOG" 2>&1
 	  for _r in /sys/class/rfkill/rfkill*; do [ "$(cat "$_r/type" 2>/dev/null)" = bluetooth ] && echo 0 > "$_r/state" 2>/dev/null; done ) &
 else
-	# Bare OS layer: wpa_supplicant directly. The module is already loaded by rcS when
-	# wifi.txt exists, so the interface should be present; wait briefly rather than assume.
-	for _i in 1 2 3 4 5 6 7 8 9 10; do
-		[ -d /sys/class/net/wlan0 ] && break
-		sleep 1
+	# Bare OS layer: wpa_supplicant directly. rcS loads the module, on our image when wifi.txt exists and on
+	# BaseOS in the background, where a slow radio is powered off 5 s and retried: wlan0 can be about 20 s late.
+	# Wait up to 40 s, as launch.sh does before it turns the radio off; this returns at once when wlan0 is there.
+	_i=0
+	while [ ! -d /sys/class/net/wlan0 ] && [ "$_i" -lt 40 ]; do
+		sleep 1; _i=$((_i + 1))
 	done
 	ifconfig wlan0 up 2>/dev/null
 	_conf=/tmp/wpa.conf
