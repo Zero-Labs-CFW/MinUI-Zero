@@ -109,6 +109,9 @@ export PATH="$SYSTEM_PATH/bin:$PATH"
 # SDL2 here has exactly one video driver ("mali"); the launcher presents through the DE layer, so
 # the dummy driver is correct and keeps SDL from initialising a GL context we never use.
 export SDL_VIDEODRIVER=dummy
+# BaseOS: present through fb0 (platform.c's fbdev path), the interface BaseOS itself draws with, so Zero sends
+# no display-engine config to a host that owns it. The DE layer is an A/B for later, on measurement.
+[ -n "$BASEOS" ] && export ZERO_H700_FB=1
 # DEVICE properties, so they live here rather than being repeated by all 15 emu paks (2026-08-26).
 # Panel refresh per board: the hz column of boards.txt (rates and their provenance live there).
 _hz=$(sh "$SYSTEM_PATH/bin/board" hz 2>/dev/null)
@@ -185,9 +188,15 @@ fi
 # pipewire.sh, which races that read and loses often enough to boot dead silent (found live
 # 2026-08-06). Do it here, synchronously, before anything reads. Absent on a non-muOS OS layer,
 # which is fine: alsactl restore with no state file is a no-op.
-for _st in /opt/muos/device/control/asound.state /var/lib/alsa/asound.state; do
-	[ -f "$_st" ] && { alsactl -U -f "$_st" restore >/dev/null 2>&1; break; }
-done
+# BaseOS sets no mixer and has no state file: route by control name instead (bin/codec-route; the speaker
+# switch stays BaseOS's), then apply_volume below sets the level.
+if [ -n "$BASEOS" ]; then
+	sh "$SYSTEM_PATH/bin/codec-route"
+else
+	for _st in /opt/muos/device/control/asound.state /var/lib/alsa/asound.state; do
+		[ -f "$_st" ] && { alsactl -U -f "$_st" restore >/dev/null 2>&1; break; }
+	done
+fi
 
 # Re-assert the USER's saved volume over that baseline, at every process boundary below. The only
 # muter is PWR_enterSleep (raw 0) and its un-mute lives in the SAME process; if that process is
@@ -209,8 +218,15 @@ echo "governor: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/d
 # Cap at 1512 MHz, the highest step the Plus/H trees list and our game brackets use. The SP, Pro
 # and 40XX device trees add 1608/1704 MHz steps, and nothing else capped the menu, tools or boot, so
 # those boards could run past verified stock (the no-overclock rule). minarch writes lower ceilings
-# per game on top of this (audit 2026-09-25).
-echo 1512000 > /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null
+# per game on top of this (audit 2026-09-25). The cap is the kernel's own top step when that is lower (BaseOS
+# runs the stock device trees, whose tables are not read yet): min(top, 1512000), from the table at runtime.
+_cap=1512000
+for _f in $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_frequencies 2>/dev/null); do
+	case "$_f" in ''|*[!0-9]*) continue ;; esac
+	[ "${_top:-0}" -lt "$_f" ] && _top=$_f
+done
+[ -n "$_top" ] && [ "$_top" -lt "$_cap" ] && _cap=$_top
+echo $_cap > /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null
 echo "cpu ceiling: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null) of $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_frequencies 2>/dev/null)" >> "$LOG"
 # Same rule for the GPU: 648 MHz, the Plus tree's top. The H/Pro/SP/40XX trees add 756 MHz at 1.000 V
 # (stock tops at 696). Mirrors minui-frontend.sh (2026-09-28).
