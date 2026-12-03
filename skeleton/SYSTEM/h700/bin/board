@@ -21,6 +21,7 @@ case "$1" in
 	radio)
 		R=${BOARD_ROOT:-}; C=$R/opt/muos/device/config
 		[ "$(cat "$C/board/network" 2>/dev/null)" = 0 ] && { echo none; exit 1; }
+		[ "${BASEOS_WIFI:-}" = false ] && { echo none; exit 1; }   # BaseOS's target says so (its frontend-session exports it)
 		m=$(cat "$C/network/name" 2>/dev/null)
 		if [ ! -d "$R/sys/class/net/wlan0" ] && [ ! -d "$R/sys/bus/mmc/devices/mmc2:0001" ] && [ -n "$m" ] &&
 			grep -qw "^$m" "$R/proc/modules" 2>/dev/null && ! pgrep -f 'muos/script/.*network\.sh' >/dev/null 2>&1; then

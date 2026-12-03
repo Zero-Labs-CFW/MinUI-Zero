@@ -73,12 +73,35 @@ export DATETIME_PATH="$SHARED_USERDATA_PATH/datetime.txt"
 #   3. plus, as a last resort.
 # There is deliberately NO device-tree fallback: this board reports "sun50iw9" for both models, so
 # any match against it is a coin flip that reads as certainty (2026-08-27).
+# On BaseOS none of those exist and one payload serves every board, so BaseOS's own target id (BASEOS_TARGET,
+# exported from /etc/baseos-release by its frontend-session) is the only source, mapped to the ids platform.c
+# matches exactly (gen-boards.sh drops the "rg35xx-" prefix). No guess and no Plus fallback there: an unknown
+# target keeps its own name, and the check after the log is open says so loudly.
 DEVICE=""
-[ -f "$SYSTEM_PATH/board" ] && DEVICE=$(cat "$SYSTEM_PATH/board" 2>/dev/null | tr -d ' \n')
-if [ -z "$DEVICE" ] && [ -f /opt/muos/device/config/board/name ]; then
-	DEVICE=$(sed 's/^rg35xx-//' /opt/muos/device/config/board/name 2>/dev/null)
+if [ -n "$BASEOS" ]; then
+	_bt=${BASEOS_TARGET:-$(sed -n 's/^BASEOS_TARGET=//p' /etc/baseos-release 2>/dev/null)}
+	_bt=$(echo "$_bt" | tr -d '"' | tr 'A-Z' 'a-z')
+	case "$_bt" in
+		rg35xxplus) DEVICE=plus ;;
+		rg35xxh)    DEVICE=h ;;
+		rg35xxpro)  DEVICE=pro ;;
+		rg35xxsp)   DEVICE=sp ;;
+		rg40xxh)    DEVICE=rg40xx-h ;;
+		rg40xxv)    DEVICE=rg40xx-v ;;
+		rgcubexx)   DEVICE=rgcubexx-h ;;
+		rg28xx)     DEVICE=rg28xx-h ;;
+		rg34xx)     DEVICE=rg34xx-h ;;
+		rg34xxsp)   DEVICE=rg34xx-sp ;;
+		rgsp)       DEVICE=rgsp ;;
+		*)          DEVICE=${_bt:-unknown} ;;
+	esac
+else
+	[ -f "$SYSTEM_PATH/board" ] && DEVICE=$(cat "$SYSTEM_PATH/board" 2>/dev/null | tr -d ' \n')
+	if [ -z "$DEVICE" ] && [ -f /opt/muos/device/config/board/name ]; then
+		DEVICE=$(sed 's/^rg35xx-//' /opt/muos/device/config/board/name 2>/dev/null)
+	fi
+	[ -n "$DEVICE" ] || DEVICE=plus
 fi
-[ -n "$DEVICE" ] || DEVICE=plus
 export DEVICE
 
 export LD_LIBRARY_PATH="$SYSTEM_PATH/lib:/usr/lib:/lib:$LD_LIBRARY_PATH"
@@ -101,6 +124,14 @@ export SDL_AUDIODRIVER=alsa
 mkdir -p "$LOGS_PATH" "$SAVES_PATH" "$SHARED_USERDATA_PATH/.minui" "$USERDATA_PATH" 2>/dev/null
 LOG="$LOGS_PATH/launch.txt"
 : > "$LOG" 2>/dev/null
+# Loud on purpose: a DEVICE no boards.txt row matches runs the Plus layout and flags (no lid, no deep sleep) in
+# every binary (platform.c h700_board). bin/board also accepts the "rg35xx-" form, which the C lookup does not.
+if [ -z "$(sh "$SYSTEM_PATH/bin/board" id "$DEVICE" 2>/dev/null)" ] || [ "${DEVICE#rg35xx-}" != "$DEVICE" ]; then
+	echo "!!! BOARD UNKNOWN: DEVICE=$DEVICE (BASEOS_TARGET=${BASEOS_TARGET:-none}) matches no boards.txt row; running with the Plus defaults !!!" >> "$LOG"
+	echo "!!! BOARD UNKNOWN: DEVICE=$DEVICE (BASEOS_TARGET=${BASEOS_TARGET:-none}) !!!" >&2
+else
+	echo "board: $DEVICE${BASEOS:+ (BaseOS target ${BASEOS_TARGET:-?})}" >> "$LOG"
+fi
 
 # --- board pins the Plus kernel does not own -------------------------------------------------------
 # Same block as tools/h700-strip/minui-frontend.sh (keep them in sync; the full register citations live
