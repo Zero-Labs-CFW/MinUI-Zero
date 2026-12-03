@@ -35,6 +35,10 @@ export SDCARD_PATH
 
 export PLATFORM="h700"
 
+# Respawn guard for the background jobs below. BaseOS's init starts this script again if it ever exits or dies, and a
+# job left from the previous run must not start a second copy. /tmp/zero-<job>.pid holds a running job's pid.
+_running() { _rp=$(cat "/tmp/zero-$1.pid" 2>/dev/null); [ -n "$_rp" ] && kill -0 "$_rp" 2>/dev/null; }
+
 # devmode flag: accept both "devmode" and "devmode.txt" at the card root, matching every other
 # card-root flag (flagExists in C does the same). Dev mode = stay-awake + SSH.
 devmode() { [ -f "$SDCARD_PATH/devmode" ] || [ -f "$SDCARD_PATH/devmode.txt" ]; }
@@ -55,7 +59,8 @@ find "$SDCARD_PATH/.fseventsd" -type f ! -name no_log -exec rm -f {} + 2>/dev/nu
 rm -f "$SDCARD_PATH/.DS_Store" "$SDCARD_PATH"/._* 2>/dev/null
 # the & belongs OUTSIDE the subshell: inside it backgrounded only the find, and the sleep 15 ran in the
 # foreground of every boot (menu-ready 7 s -> 22 s on the Brick and Smart Pro, 2026-09-22)
-( sleep 15; while pidof minarch.elf >/dev/null 2>&1; do sleep 30; done; nice -n 19 find "$ROMS_PATH" "$BIOS_PATH" "$SAVES_PATH" "$SDCARD_PATH/Collections" \( -name "._*" -o -name ".DS_Store" -o -name "Thumbs.db" -o -name "ehthumbs.db" -o -name "desktop.ini" \) -exec rm -f {} + 2>/dev/null ) &
+_running sweep || { ( sleep 15; while pidof minarch.elf >/dev/null 2>&1; do sleep 30; done; nice -n 19 find "$ROMS_PATH" "$BIOS_PATH" "$SAVES_PATH" "$SDCARD_PATH/Collections" \( -name "._*" -o -name ".DS_Store" -o -name "Thumbs.db" -o -name "ehthumbs.db" -o -name "desktop.ini" \) -exec rm -f {} + 2>/dev/null ) &
+	echo $! > /tmp/zero-sweep.pid; }
 export CHEATS_PATH="$SDCARD_PATH/Cheats"
 export USERDATA_PATH="$SDCARD_PATH/.userdata/$PLATFORM"
 export SHARED_USERDATA_PATH="$SDCARD_PATH/.userdata/shared"
@@ -246,7 +251,8 @@ done
 # which is the efficient default MinUI wants anyway.
 WIFI_TXT="$SDCARD_PATH/wifi.txt"
 # a board with no radio (bin/board radio: the RG28XX) skips the bring-up and the monitor, as minui-frontend.sh does
-( if [ -f "$WIFI_TXT" ] && [ "$(sh "$SYSTEM_PATH/bin/board" radio 2>/dev/null)" != none ]; then
+# Not again on a respawn while the previous run's bring-up or reconnect monitor is alive.
+_running wifi || _running wifimon || { ( if [ -f "$WIFI_TXT" ] && [ "$(sh "$SYSTEM_PATH/bin/board" radio 2>/dev/null)" != none ]; then
 	_line=$(tr -d '\r' < "$WIFI_TXT" | sed "1s/^$(printf '\357\273\277')//;/^#/d;/^[[:space:]]*\$/d" | head -1)
 	_ssid=${_line%%:*}; _psk=${_line#*:}
 	if [ -n "$_ssid" ] && [ "$_ssid" != "$_line" ]; then
@@ -279,8 +285,12 @@ WIFI_TXT="$SDCARD_PATH/wifi.txt"
 				_down=0
 			fi
 		  done ) &
+		echo $! > /tmp/zero-wifimon.pid
 	fi
   fi
+  # BaseOS: no card dropbear. BaseOS runs its own SSH, and its root filesystem is read-only, so /root/.ssh
+  # below could not take the key anyway.
+  if [ -z "$BASEOS" ]; then
   # SSH via dropbear, key-auth only. A release image ships no key, so this is opt-in exactly like
   # wifi: drop your public key at the card root as authorized_keys. The card is the only writable
   # surface a user has before ssh works, so requiring them to edit /root/.ssh first is a
@@ -302,8 +312,36 @@ WIFI_TXT="$SDCARD_PATH/wifi.txt"
 	touch /tmp/stay_awake.wifi 2>/dev/null
 	[ -f "$WIFI_TXT" ] && touch /tmp/stay_awake 2>/dev/null
   fi
+  fi
   echo "net: $(ifconfig wlan0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p') ssh=$(pgrep dropbearmulti >/dev/null && echo up || echo down) awake=$([ -f /tmp/stay_awake ] && echo y || echo n)" >> "$LOG"
 ) &
+	echo $! > /tmp/zero-wifi.pid; }
+
+# --- radio off by default on BaseOS ------------------------------------------------------------------
+# With no wifi.txt the radio should be off, but BaseOS brings it up itself, in the background and after this script
+# starts: rcS loads 8821cs no earlier than 2.25 s of uptime (v1.5.4; 3.8 s on main), retries once after a 5 s
+# power-off on a slow radio, and ends with `rfkill unblock wifi; ip link set wlan0 up`. Blocking now would be undone,
+# so wait for that last step (wlan0 present and up, or 40 s), then take it down. No rmmod: Settings > WiFi On and
+# Device Sync bring it back with rfkill unblock and an up, which an unloaded module would not survive.
+if [ -n "$BASEOS" ] && [ ! -f "$WIFI_TXT" ] && [ "$(sh "$SYSTEM_PATH/bin/board" radio 2>/dev/null)" != none ] \
+	&& ! _running radiooff; then
+	( _n=0
+	  while [ "$_n" -lt 80 ]; do
+		[ -f "$WIFI_TXT" ] && exit 0   # turned on meanwhile (Settings > WiFi)
+		_fl=$(cat /sys/class/net/wlan0/flags 2>/dev/null)
+		case "$_fl" in 0x*) [ $(( _fl & 1 )) = 1 ] && break ;; esac   # IFF_UP
+		sleep 0.5 2>/dev/null || sleep 1
+		_n=$((_n + 1))
+	  done
+	  sleep 1   # BaseOS's step ends right after the up
+	  [ -f "$WIFI_TXT" ] && exit 0
+	  [ -d /sys/class/net/wlan0 ] || { echo "radio: no wlan0 after 40 s, nothing to turn off" >> "$LOG"; exit 0; }
+	  ip link set wlan0 down 2>/dev/null || ifconfig wlan0 down 2>/dev/null
+	  if command -v rfkill >/dev/null 2>&1; then rfkill block wifi 2>/dev/null
+	  else for _r in /sys/class/rfkill/rfkill*; do [ "$(cat "$_r/type" 2>/dev/null)" = wlan ] && echo 0 > "$_r/state" 2>/dev/null; done; fi
+	  echo "radio: wifi off (no wifi.txt)" >> "$LOG" ) &
+	echo $! > /tmp/zero-radiooff.pid
+fi
 
 # --- boot-time readahead ----------------------------------------------------------------------
 # The FIRST launch after a boot is the slow one: everything it touches is cold on a ~10MB/s card.
@@ -315,7 +353,7 @@ WIFI_TXT="$SDCARD_PATH/wifi.txt"
 # SDL_VIDEODRIVER=dummy, that driver is absent from this SDL build, video init fails and we present
 # through the DE hardware scaler. VERIFIED on-device 2026-08-26 in both the menu and a running game:
 # no libmali/EGL/GLES mapping, no /dev/mali0 fd. Reading it was pure waste at every boot.
-( nice -n 19 sh -c '
+_running readahead || { ( nice -n 19 sh -c '
 	sleep 3
 	for f in /usr/lib/libSDL2-2.0.so.0 /usr/lib/libSDL2_image-2.0.so.0 \
 	         /usr/lib/libSDL2_ttf-2.0.so.0 "$SYSTEM_PATH/bin/minarch.elf" \
@@ -330,6 +368,7 @@ WIFI_TXT="$SDCARD_PATH/wifi.txt"
 			[ -n "$C" ] && [ -f "$CORES_PATH/$C" ] && cat "$CORES_PATH/$C" > /dev/null 2>&1
 	fi
 ' >/dev/null 2>&1 ) &
+	echo $! > /tmp/zero-readahead.pid; }
 
 # --- power off ---------------------------------------------------------------------------------
 # The AXP register write is how this board actually powers down; a plain poweroff reboots it.
