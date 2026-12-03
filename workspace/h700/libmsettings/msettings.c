@@ -90,7 +90,7 @@ static void vol_open(void) {
 // (what this did) adopts 0 and plays the whole game silent — the "no audio on first launch" bug
 // (Dan, fixed 2026-08-10). tg5040 has the same read-then-WRITE contract via its own persistence
 // (msettings.c: InitSettings ends with SetVolume(GetVolume())); this is that, file-backed.
-#define VOL_FILE "/mnt/mmc/.userdata/h700/volume"
+#define VOL_FILE "/mnt/SDCARD/.userdata/h700/volume"
 static void vol_persist(int ui) {
 	FILE* f = fopen(VOL_FILE, "w");
 	if (!f) return;
@@ -117,8 +117,8 @@ static int vol_restore(void) { // -1 = no saved value
 // A NEW file for the curve: the old one ("brightness", linear UI*255/10, from b8971c06, in the 1049ef0e beta)
 // is read once and mapped to the nearest curve level, so a card that has it does not jump from raw 76 (old
 // UI 3) to raw 16 (new UI 3). The old file is left alone, for a downgrade.
-#define BRIGHT_FILE    "/mnt/mmc/.userdata/h700/brightness2"
-#define BRIGHT_FILE_V1 "/mnt/mmc/.userdata/h700/brightness"
+#define BRIGHT_FILE    "/mnt/SDCARD/.userdata/h700/brightness2"
+#define BRIGHT_FILE_V1 "/mnt/SDCARD/.userdata/h700/brightness"
 static int cur_bright = 0; // -4..10 UI as last written by this process (below 0 = night steps)
 static int have_bright = 0; // cur_bright is set (a night step is negative, so no -1 sentinel)
 // NIGHT STEPS (D69). On this panel neither the display engine's enhance_bright/contrast (TrimUI's way) nor a
@@ -127,7 +127,7 @@ static int have_bright = 0; // cur_bright is set (a night step is negative, so n
 // hold the backlight at level 0 and lower the alpha. platform.c owns the layer and re-commits its whole config
 // every frame, so it carries this value in that commit (GetNightAlpha); a separate ioctl would be undone by the
 // next frame. A night step is saved in its own file, so brightness2 (1..10) and older builds are untouched.
-#define NIGHT_FILE "/mnt/mmc/.userdata/h700/night"
+#define NIGHT_FILE "/mnt/SDCARD/.userdata/h700/night"
 static const int night_alpha[4] = { 190, 160, 133, 107 }; // -1..-4: the Miyoo ladder (luma 36/30/25/20, about 75/62/52/42% of normal) as alpha. Seven steps down to 35 were too dark at the bottom (Dan, H, 2026-11-02)
 static int cur_alpha = 255;
 static int night_read(void) { // 1..4, or 0 = none (a 5..7 from the seven-step test build reads as 4)
