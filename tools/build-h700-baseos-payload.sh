@@ -11,9 +11,10 @@
 #   - no .system/h700/board: BaseOS names the board (BASEOS_TARGET), and one payload serves every board
 #   - no minui-frontend.sh, min-rootfs or dropbearmulti: those belong to our own rootfs
 #   - no Tools/h700/Files.pak: DinguxCommander draws through SDL's GPU driver, and BaseOS ships no SDL
-# NOT YET BUNDLED (later): SDL2, SDL2_image, harfbuzz, vorbis/ogg, which BaseOS does not ship. They go in
-# .system/h700/lib (first on LD_LIBRARY_PATH in MinUI.pak/launch.sh), with their license texts in .system/LICENSES.
-# Until then this payload does not start on a stock BaseOS. libSDL2_ttf (ours) is copied when its build is present.
+# Bundled because BaseOS does not ship them: SDL2, SDL2_image, libogg + libvorbis/vorbisfile (picodrive) from
+# workspace/h700/baseos-libs/build.sh, and our libSDL2_ttf from workspace/h700/sdl2_ttf/build.sh, both cached under
+# $ASSETS. They go in .system/h700/lib (first on LD_LIBRARY_PATH in MinUI.pak/launch.sh), their license texts in
+# .system/LICENSES/<name>. Without them this payload does not start on a stock BaseOS (the NOLIBS zip below).
 set -e
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 ASSETS="${H700_ASSETS:-$REPO/.notes/2026-08-05-h700-image}"
@@ -63,6 +64,11 @@ if [ -f "$ASSETS/sdl2_ttf/libSDL2_ttf-2.0.so.0" ]; then
 else
 	echo "WARNING: no libSDL2_ttf-2.0.so.0 in $ASSETS/sdl2_ttf (workspace/h700/sdl2_ttf/build.sh); not bundled"
 fi
+if [ -d "$ASSETS/baseos-libs/lib" ]; then
+	cp "$ASSETS"/baseos-libs/lib/*.so.* "$STAGE/.system/h700/lib/"
+else
+	echo "WARNING: no $ASSETS/baseos-libs/lib (workspace/h700/baseos-libs/build.sh); SDL2, SDL2_image, ogg, vorbis not bundled"
+fi
 for _l in "$REPO"/skeleton/SYSTEM/h700/lib/*; do if [ -f "$_l" ]; then cp "$_l" "$STAGE/.system/h700/lib/"; fi; done
 for _b in "$REPO"/skeleton/SYSTEM/h700/bin/*; do
 	[ -f "$_b" ] || continue
@@ -102,6 +108,10 @@ sh "$REPO/workspace/all/cores/check-payload.sh" "$STAGE/.system/h700" h700
 printf 'MinUI Zero (%s)\n%s\n' "$VERSION" "$(cd "$REPO" && git rev-parse --short HEAD)" > "$STAGE/.system/version.txt"
 mkdir -p "$STAGE/.system/LICENSES"
 cp "$REPO/LICENSE.md" "$REPO/THIRD_PARTY_NOTICES.md" "$STAGE/.system/LICENSES/"
+# the bundled libraries' texts, written next to each build by its build.sh
+for _d in "$ASSETS"/sdl2_ttf/LICENSES/* "$ASSETS"/baseos-libs/LICENSES/*; do
+	[ -d "$_d" ] && cp -R "$_d" "$STAGE/.system/LICENSES/"
+done
 # the cores are the tg5040 builds, so their license texts come from there (the makefile's package loop, for h700)
 for _n in ${LICENSE_CORES:-}; do
 	for _f in COPYING Copying COPYING.LIB copyright COPYRIGHT LICENSE LICENSE.MD LICENSE.md LICENSE.txt; do
@@ -115,11 +125,17 @@ touch "$STAGE/.metadata_never_index"
 find "$STAGE" -name '.DS_Store' -delete
 find "$STAGE" -name '.keep' -delete
 
-# Without SDL2 the menu cannot load and BaseOS powers the device off after five failed starts: such a zip is a
-# dev artifact and stays out of ./releases.
+# Without SDL2 the menu cannot load and BaseOS powers the device off after five failed starts (and without vorbis,
+# picodrive cannot): such a zip is a dev artifact and stays out of ./releases. A lib without its license text counts
+# as missing.
 DEST="$REPO/releases"
-if [ ! -f "$STAGE/.system/h700/lib/libSDL2-2.0.so.0" ] || [ ! -f "$STAGE/.system/h700/lib/libSDL2_image-2.0.so.0" ]; then
-	echo "WARNING: SDL2/SDL2_image not bundled; this payload does not start on a stock BaseOS. Writing a NOLIBS zip to $OUT."
+_nolibs=""
+for _l in libSDL2-2.0.so.0:SDL2 libSDL2_image-2.0.so.0:SDL2_image libSDL2_ttf-2.0.so.0:SDL2_ttf libogg.so.0:libogg \
+          libvorbis.so.0:libvorbis libvorbisfile.so.3:libvorbis; do
+	[ -f "$STAGE/.system/h700/lib/${_l%%:*}" ] && [ -d "$STAGE/.system/LICENSES/${_l#*:}" ] || _nolibs="$_nolibs ${_l%%:*}"
+done
+if [ -n "$_nolibs" ]; then
+	echo "WARNING: not bundled:$_nolibs; this payload does not start on a stock BaseOS. Writing a NOLIBS zip to $OUT."
 	NAME="$NAME-NOLIBS"; DEST="$OUT"
 fi
 ( cd "$STAGE" && zip -qr "$DEST/$NAME.zip" System .system Tools Roms Saves Bios wifi.txt.example .metadata_never_index )
