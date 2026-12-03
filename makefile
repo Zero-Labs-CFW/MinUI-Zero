@@ -173,6 +173,13 @@ h700-image: h700-build
 h700: h700-build
 	H700_MODE=release sh ./tools/build-h700-stripped.sh
 
+# h700 on BaseOS (pvaibhav/BaseOS): no image, only the card payload, as its own zip in ./releases (not MinUI.zip,
+# no .tmp_update; see the script's header). Reuses the h700 binaries and the tg5040 cores; never rebuilds cores.
+#   make h700-baseos-payload   after make h700-build (and a core build: make tg5040)
+.PHONY: h700-baseos-payload
+h700-baseos-payload:
+	ZERO_VERSION=$(ZERO_VERSION) LICENSE_CORES="$(LICENSE_CORES)" sh ./tools/build-h700-baseos-payload.sh
+
 system:
 	make -f ./workspace/$(PLATFORM)/platform/makefile.copy PLATFORM=$(PLATFORM)
 	
