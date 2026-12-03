@@ -85,6 +85,9 @@ static const H700Board* h700_board(void) {
 __attribute__((constructor)) static void h700_geometry_init(void) {
 	const H700Board* b = h700_board(); // unknown or unset: the 640x480 defaults above (the Plus)
 	const char* g = getenv("ZERO_H700_GEOMETRY");
+	// say so loudly: an unmatched DEVICE runs the Plus layout and flags (no lid, no sleep) without any other sign
+	if (!b) fprintf(stderr, "h700: BOARD UNKNOWN: DEVICE=\"%s\" matches no boards.txt row, using the Plus defaults\n",
+	                getenv("DEVICE") ? getenv("DEVICE") : "");
 	if (b) { h700_fixed_w = b->w; h700_fixed_h = b->h; h700_rotate = b->rot; h700_row_count = b->rows; h700_padding = b->pad;
 	         h700_scale_num = b->snum; h700_scale_den = b->sden; h700_scale_name = b->sname; }
 	if (g && g[0]) {
@@ -1505,12 +1508,14 @@ void PLAT_powerOff(void) {
 
 ///////////////////////////////
 
-// We own the governor only on the MinUI Zero image (marked /opt/minui-zero). As a guest on stock
-// muOS we must not fight the host. Cached: the marker does not change within a run.
+// We own the governor only on the MinUI Zero image (marked /opt/minui-zero) or as BaseOS's frontend
+// (/etc/baseos-release): BaseOS leaves the governor, sleep and power-off to the frontend. As a guest on
+// stock muOS we must not fight the host. Cached: the marker does not change within a run.
+// DEVICE_SWITCH (disp_open) stays on the /opt/minui-zero marker alone: BaseOS owns the display config.
 #define MAXFREQ_PATH "/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
 static int zero_owns_os(void) {
 	static int owns = -1;
-	if (owns < 0) owns = exists("/opt/minui-zero");
+	if (owns < 0) owns = exists("/opt/minui-zero") || exists("/etc/baseos-release");
 	return owns;
 }
 
