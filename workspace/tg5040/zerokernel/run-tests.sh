@@ -37,6 +37,7 @@ export TRIMUI_MODEL="Trimui Brick"
 ZD="$SHARED_USERDATA_PATH/.minui/zerokernel"
 ONCE='setenv bootcmd run setargs_nand boot_normal; saveenv'
 ARMED='run zero_once; setenv boot_partition recovery; run setargs_nand boot_normal'
+DRY='run zero_once; run setargs_nand boot_normal'
 STOCKBC='run setargs_nand boot_normal'
 SERIAL=TB0123456789
 PASS=0; FAIL=0
@@ -212,6 +213,10 @@ power_on() {
 	if [ "$(envv bootcmd)" = "$ARMED" ]; then
 		if [ "$(envv zero_once)" = "$ONCE" ] && [ ! -f "$T/loader.nosave" ]; then setenv_raw bootcmd "$STOCKBC"; fi
 		if [ -f "$T/broken" ] || [ "$($REALDD if="$R/dev/mmcblk0p8" bs=8 count=1 2>/dev/null)" != "ANDROID!" ]; then KERNEL=hang; else KERNEL=zero; fi
+	elif [ "$(envv bootcmd)" = "$DRY" ]; then
+		# the dry run: the same one-shot, then the stock partition either way
+		if [ "$(envv zero_once)" = "$ONCE" ] && [ ! -f "$T/loader.nosave" ]; then setenv_raw bootcmd "$STOCKBC"; fi
+		KERNEL=stock
 	else
 		KERNEL=stock
 	fi
@@ -584,10 +589,14 @@ mkpayload ship10 H
 boot; expect_kernel stock; expect_armed; expect_rec "$IMGMD5"; expect_env zero_k_img "ship10-$(echo "$IMGMD5" | cut -c1-8)"
 [ "$OLDMD5" != "$IMGMD5" ] && ok || bad "test setup: same image"
 
-CASE="Smart Pro with another U-Boot build is skipped"
-fresh_device; export TRIMUI_MODEL="Trimui Smart Pro"; UBOOT='2018.05(10/26/2025-11:56:42)'; LCD=er68576
+CASE="Smart Pro with a U-Boot string that is not a 2018.05 build date is skipped"
+fresh_device; export TRIMUI_MODEL="Trimui Smart Pro"; UBOOT='2019.01(10/26/2025-11:56:42)'; LCD=er68576
 cp "$T/env.txt" "$T/env.before"; boot
 cmp -s "$T/env.txt" "$T/env.before" && ok || bad "env written"; expect_file "$ZD/skip-$SERIAL-ship2"
+fresh_device; export TRIMUI_MODEL="Trimui Smart Pro"; UBOOT='2018.05(custom)'; LCD=er68576
+cp "$T/env.txt" "$T/env.before"; boot
+cmp -s "$T/env.txt" "$T/env.before" && ok || bad "env written (custom)"; expect_file "$ZD/skip-$SERIAL-ship2"
+
 export TRIMUI_MODEL="Trimui Brick"
 
 CASE="Smart Pro: a hang inside the health window is counted, and twice stops the kernel (finding 3)"
@@ -1089,6 +1098,115 @@ boot foreign; expect_reboot 1; [ "$(wc -c < "$GL" | tr -d ' ')" -le 8192 ] && ok
 grep -q "foreign: /mnt/SDCARD is not MinUI Zero" "$GL" && ok || bad "newest line lost in the trim"
 boot; expect_armed; mkpayload ship3 P; boot; expect_kernel zero; boot; expect_kernel stock; expect_armed
 [ "$(cat "$R/usr/lib/zero/VERSION")" = ship3 ] && ok || bad "test setup: no update"; expect_file "$GL"
+
+# ---------------- dry run: a listed model, panel and system on a U-Boot build that is not listed ----------------
+june_bp() { fresh_device; export TRIMUI_MODEL="Trimui Brick Pro"; UBOOT='2018.05(06/03/2026-17:35:38)'; LCD=gh7003; }
+JUNE=20180506032026173538
+expect_dry() { expect_env bootcmd "$DRY"; expect_env zero_once "$ONCE"; expect_env boot_partition boot; expect_env zero_k_dry "try-$JUNE"; }
+rec_unused() { [ "$($REALDD if="$R/dev/mmcblk0p8" bs=24 count=1 2>/dev/null)" = "recovery part not used!" ] && ok || bad "recovery touched"; }
+zk_disarm() { sh -c 'echo $$ > "$ZK_T/main.pid"; exec sh "$ZK_T/zk.sh" disarm'; }
+
+CASE="dry run: loader saves, proven, then installs and runs (Brick Pro June build)"
+june_bp; boot; expect_kernel stock; expect_dry; expect_env zero_k ""; rec_unused
+expect_nofile "$ZD/skip-$SERIAL-ship2"; [ ! -d "$R/usr/lib/zero" ] && ok || bad "overlay written by the dry run"
+boot; expect_kernel stock; expect_env zero_k_dry "ok-$JUNE"; expect_armed; expect_env zero_k on
+boot gles; expect_kernel zero; expect_armed; expect_state zarmed
+boot gles; expect_kernel zero; expect_armed; expect_env zero_k_fail ""
+CASE="dry run: Smart Pro on another build date"
+fresh_device; export TRIMUI_MODEL="Trimui Smart Pro"; UBOOT='2018.05(10/26/2025-11:56:42)'; LCD=er68576
+boot; expect_kernel stock; expect_env bootcmd "$DRY"; expect_env zero_k_dry try-20180510262025115642; rec_unused
+boot; expect_kernel stock; expect_env zero_k_dry ok-20180510262025115642; expect_armed
+CASE="dry run: loader does not save: stock back, once tolerated, twice final, never installed"
+june_bp; : > "$T/loader.nosave"; boot; expect_dry
+boot; expect_kernel stock; expect_dry; expect_file "$ZD/loader-skip-$SERIAL"
+boot; expect_kernel stock; expect_stock; expect_env zero_k_dry "bad-$JUNE"; expect_env zero_k ""; rec_unused
+expect_file "$ZD/skip-$SERIAL-ship2"; [ ! -d "$R/usr/lib/zero" ] && ok || bad "overlay written"
+expect_nofile "$ZD/loader-skip-$SERIAL"  # the verdict takes the marker with it, or a later armed start would inherit the count
+rm -f "$T/loader.nosave"; boot; expect_kernel stock; expect_stock; [ "$SPAWNED" = 0 ] && ok || bad "spawned after a failed dry run"
+CASE="dry run: a failed build stays failed on a new release"
+mkpayload ship3 B; boot; expect_kernel stock; expect_stock; expect_env zero_k ""; expect_file "$ZD/skip-$SERIAL-ship3"
+CASE="dry run: one skipped boot command (charger power-on?) then a pass"
+june_bp; boot; expect_dry
+stock_armed_boot; expect_dry; expect_file "$ZD/loader-skip-$SERIAL"
+boot; expect_kernel stock; expect_env zero_k_dry "ok-$JUNE"; expect_armed; expect_nofile "$ZD/loader-skip-$SERIAL"
+CASE="dry run: Optimize CPU armed defers it; disarm takes a dry run back"
+june_bp; uv_on; cp "$T/env.txt" "$T/env.before"; boot
+cmp -s "$T/env.txt" "$T/env.before" && ok || bad "env written"; expect_nofile "$ZD/skip-$SERIAL-ship2"
+rm -f "$UVA"; boot; expect_dry
+zk_disarm; expect_stock; expect_env zero_k_dry ""; expect_env zero_k ""
+boot; expect_kernel stock; expect_dry
+boot; expect_kernel stock; expect_env zero_k_dry "ok-$JUNE"; expect_armed
+CASE="dry run: undo while it is armed"
+june_bp; boot; expect_dry
+power_on; expect_kernel stock; setenv_raw bootcmd "$DRY"  # as if the loader had not saved
+undo_now; expect_stock; expect_env zero_once ""; expect_env zero_k off; expect_env zero_k_dry ""; rec_unused
+boot; expect_kernel stock; expect_stock; expect_env zero_k off
+CASE="dry run: undo after a pass keeps the result"
+june_bp; boot; boot; expect_armed
+undo_now; expect_stock; expect_env zero_k off; expect_env zero_k_dry "ok-$JUNE"
+CASE="dry run: power cut in the arm write changes nothing; redone at the next start"
+june_bp; cp "$T/env.txt" "$T/env.before"; boot cut-setenv=1
+cmp -s "$T/env.txt" "$T/env.before" && ok || bad "env changed by a cut write"
+boot; expect_kernel stock; expect_dry
+boot; expect_kernel stock; expect_env zero_k_dry "ok-$JUNE"; expect_armed
+CASE="dry run: a pass for one build does not cover another"
+june_bp; boot; boot; expect_armed; expect_env zero_k_dry "ok-$JUNE"
+UBOOT='2018.05(09/09/2026-09:09:09)'
+boot gles; expect_kernel zero; expect_stock
+boot; expect_kernel stock; expect_env bootcmd "$DRY"; expect_env zero_k_dry try-20180509092026090909
+boot; expect_kernel stock; expect_env zero_k_dry ok-20180509092026090909; expect_armed
+CASE="dry run: off marker, other panel, other system: no dry run"
+june_bp; mkdir -p "$ZD"; : > "$ZD/off-$SERIAL"; cp "$T/env.txt" "$T/env.before"; boot
+cmp -s "$T/env.txt" "$T/env.before" && ok || bad "env written (off)"
+june_bp; LCD=jd9168; cp "$T/env.txt" "$T/env.before"; boot
+cmp -s "$T/env.txt" "$T/env.before" && ok || bad "env written (panel)"; expect_file "$ZD/skip-$SERIAL-ship2"
+june_bp; echo "other procd" > "$R/sbin/procd"; cp "$T/env.txt" "$T/env.before"; boot
+cmp -s "$T/env.txt" "$T/env.before" && ok || bad "env written (procd)"; expect_file "$ZD/skip-$SERIAL-ship2"
+june_bp; printf 'other\000' > "$R/proc/device-tree/soc@03000000/lcd0@01c0c000/lcd_driver_name"; cp "$T/env.txt" "$T/env.before"; boot
+cmp -s "$T/env.txt" "$T/env.before" && ok || bad "env written (DT driver)"; expect_file "$ZD/skip-$SERIAL-ship2"
+CASE="dry run: a pending try- is never in the env without the DRY boot command (power cut at each write)"
+for n in 1 2 3; do
+	june_bp; boot cut-setenv=$n
+	[ "$(envv zero_k_dry)" != "try-$JUNE" ] || [ "$(envv bootcmd)" = "$DRY" ] && ok || bad "try- without DRY after a cut at write $n"
+	boot
+	[ "$(envv zero_k_dry)" != "try-$JUNE" ] || [ "$(envv bootcmd)" = "$DRY" ] && ok || bad "try- without DRY one start after a cut at write $n"
+done
+CASE="dry run: a final failure leaves one card note; enable keeps the verdict and says so"
+june_bp; : > "$T/loader.nosave"; boot; boot; expect_nofile "$CARD/zero-kernel-not-enabled.txt"
+boot; expect_env zero_k_dry "bad-$JUNE"; expect_file "$CARD/zero-kernel-not-enabled.txt"; expect_nofile "$CARD/zero-kernel-FAILED.txt"
+grep -q "06/03/2026-17:35:38" "$CARD/zero-kernel-not-enabled.txt" && ok || bad "note does not name the build"
+rm -f "$CARD/zero-kernel-not-enabled.txt" "$T/loader.nosave"; boot; expect_nofile "$CARD/zero-kernel-not-enabled.txt"
+: > "$CARD/restore-boot-env.txt"; boot; expect_env zero_k off; expect_env zero_k_dry "bad-$JUNE"
+: > "$EN"; boot; expect_env zero_k ""; expect_env zero_k_dry "bad-$JUNE"; expect_stock
+grep -q "enable: zero_k_dry=bad-$JUNE kept" "$ZD/log.txt" && ok || bad "enable does not log the kept verdict"
+boot; expect_kernel stock; expect_stock; expect_env zero_k ""
+CASE="dry run: the U-Boot build changes while a try is pending: the new build gets its own run"
+june_bp; boot; expect_dry
+UBOOT='2018.05(09/09/2026-09:09:09)'
+boot; expect_kernel stock; expect_env bootcmd "$DRY"; expect_env zero_k_dry try-20180509092026090909; rec_unused
+boot; expect_kernel stock; expect_env zero_k_dry ok-20180509092026090909; expect_armed
+june_bp; boot; expect_dry
+UBOOT='2018.05(09/09/2026-09:09:09)'; : > "$T/loader.nosave"
+boot; expect_kernel stock; expect_env bootcmd "$DRY"; expect_env zero_k_dry try-20180509092026090909  # not a verdict for the new build
+boot; expect_kernel stock; expect_stock; expect_env zero_k_dry bad-20180509092026090909; rec_unused
+rm -f "$T/loader.nosave"
+CASE="dry run with the kernel on: a zero start that failed before the build changed is still counted, once"
+june_bp; boot; boot; expect_armed; : > "$T/broken"; UBOOT='2018.05(09/09/2026-09:09:09)'
+boot; expect_kernel hang
+boot; expect_kernel stock; expect_env bootcmd "$DRY"; expect_env zero_k_fail ""
+boot; expect_kernel stock; expect_env zero_k_dry ok-20180509092026090909; expect_env zero_k_fail 1; expect_armed
+rm -f "$T/broken"; boot gles; expect_kernel zero; expect_armed; expect_env zero_k_fail ""
+CASE="failed image on a build that is no longer listed: a new release does not retry without the check"
+june_bp; boot; boot; expect_armed; : > "$T/broken"
+boot; boot; boot; boot; expect_env zero_k failed; expect_stock
+rm -f "$T/broken"; UBOOT='2018.05(09/09/2026-09:09:09)'; mkpayload ship3 B
+boot; expect_kernel stock; expect_env bootcmd "$DRY"; expect_env zero_k failed
+boot; expect_kernel stock; expect_env zero_k_dry ok-20180509092026090909; expect_armed; expect_env zero_k on
+CASE="dry run: bootenv.sh defers on the same DRY value, inside its failed-sanity branch"
+BE="$ROOT/skeleton/SYSTEM/tg5040/bin/bootenv.sh"
+grep -qF "grep -qx \"bootcmd=$DRY\"" "$BE" && ok || bad "bootenv.sh DRY literal differs from zerokernel.sh"
+[ "$(sed -n "s/^DRY='\(.*\)'\$/\1/p" "$SCRIPT")" = "$DRY" ] && ok || bad "harness DRY differs from zerokernel.sh"
+awk '/^sane \|\| \{/{f=1} f&&/bootcmd=run zero_once/{d=1} f&&/mark "\$SKIP"/{print (d?"ok":"late"); exit}' "$BE" | grep -qx ok && ok || bad "bootenv.sh defer is not ahead of the skip marker"
 
 echo "zerokernel harness: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

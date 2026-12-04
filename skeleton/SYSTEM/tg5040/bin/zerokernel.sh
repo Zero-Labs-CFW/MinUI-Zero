@@ -52,6 +52,8 @@ REC_BYTES=16777216
 STOCK_BOOTCMD='run setargs_nand boot_normal'
 ONCE='setenv bootcmd run setargs_nand boot_normal; saveenv'
 ARMED='run zero_once; setenv boot_partition recovery; run setargs_nand boot_normal'
+# the dry run for a U-Boot build that is not on the list (dry_arm): ARMED without the partition switch
+DRY='run zero_once; run setargs_nand boot_normal'
 BOOT_NORMAL='sunxi_flash read 45000000 ${boot_partition};bootm 45000000'
 
 # ---- per-model allowlist, checked on EVERY boot before any arm (critique-gaps finding 1) ----
@@ -90,6 +92,9 @@ envget() { echo "$ENV" | sed -n "s/^$1=//p"; }
 envhas() { echo "$ENV" | grep -q "^$1="; }
 failnote() { # card-root note, same pattern as restore-boot-env-FAILED.txt
 	printf 'This device went back to the stock kernel (%s).\nNothing to do. Details: .userdata/shared/.minui/zerokernel/log.txt. Delete this file.\n' "$1" > "$SD/zero-kernel-FAILED.txt"
+}
+drynote() { # card-root note, written once: a final dry run failure is otherwise only in the log
+	printf 'The Zero kernel stays off on this device: its boot loader build (%s) is not one Zero has been tested on, and it did not pass the check Zero runs first.\nNothing was installed and nothing is wrong: the device keeps running the stock kernel. Please report the build on the MinUI Zero GitHub page.\nDetails: .userdata/shared/.minui/zerokernel/log.txt. Delete this file.\n' "$1" > "$SD/zero-kernel-not-enabled.txt"
 }
 # The shipped image (or its id) on the card is damaged: a partial unzip or a card read error, not a kernel fault.
 # Like an overlay md5 mismatch it is retried at every start, never a stop; the card note goes out once per release
@@ -220,17 +225,28 @@ old_clean() {
 }
 
 # ---- allowlist tuple (model, U-Boot build, panel, DT panel driver, rootfs) ----
+# TrimUI ships one model with more than one U-Boot build. A unit that matches a row in everything but the build
+# date is a near match (NEAR = the build's digits): it passes once its own loader has shown the fallback works
+# (zero_k_dry=ok-<digits>, written by allow_gate after a dry run).
 allow_ok() {
 	al_dt=$(tr -d '\000' < "$(ls "$R"/proc/device-tree/soc@03000000/lcd0@*/lcd_driver_name 2>/dev/null | head -n 1)" 2>/dev/null)
 	al_pd=$(md5sum < "$R/sbin/procd" 2>/dev/null | cut -d' ' -f1)
 	TUPLE="$TRIMUI_MODEL|$ub|$lcd|$al_dt|$al_pd"
-	MENU=
+	MENU=; NEAR=; al_nm=
 	while IFS='|' read -r al_m al_u al_l al_d al_p al_menu; do
 		[ -n "$al_m" ] || continue
 		[ "$al_m|$al_u|$al_l|$al_d|$al_p" = "$TUPLE" ] && { MENU=$al_menu; return 0; }
+		[ "$al_m|$al_l|$al_d|$al_p" = "$TRIMUI_MODEL|$lcd|$al_dt|$al_pd" ] && al_nm=$al_menu
 	done <<EOF
 $ZK_ALLOW
 EOF
+	if [ -n "$al_nm" ]; then
+		case "$ub" in
+		'2018.05('[0-9][0-9]/[0-9][0-9]/[0-9][0-9][0-9][0-9]-[0-9][0-9]:[0-9][0-9]:[0-9][0-9]')')
+			NEAR=$(printf %s "$ub" | tr -cd 0-9)
+			[ "$(envget zero_k_dry)" = "ok-$NEAR" ] && { MENU=$al_nm; return 0; } ;;
+		esac
+	fi
 	why="not on the allowlist: $TUPLE"; return 1
 }
 
@@ -452,6 +468,41 @@ arm() {
 }
 # A stuck env (critique C1): the loader did not clear the one-shot, or persisted boot_partition. Put stock back at
 # once and stop the kernel for good on this device; never retried automatically.
+# Dry run for a near match. The one thing an unlisted U-Boot build leaves unproven is the fallback: the loader has
+# to run zero_once (stock bootcmd back, saveenv) before it starts a kernel. DRY is ARMED without the partition
+# switch, so the next start is the stock kernel from the stock partition whether the loader saves or not, and
+# nothing is written to recovery or the overlay. At that start: bootcmd stock = the loader saved (allow_gate
+# writes ok-<digits>); bootcmd still DRY = it did not (boot step 1 puts stock back; twice in a row is final,
+# bad-<digits>). zero_k_dry=try-<digits> goes in with the DRY bootcmd in one write, so a power cut cannot fake a pass.
+dry_arm() {
+	setenv_checked "zero_once|$ONCE" "boot_partition|boot" "zero_k_dry|try-$NEAR" "bootcmd|$DRY" \
+		|| { log "dry run: arm write failed, nothing changed"; return 1; }
+	if [ "$(envget bootcmd)" != "$DRY" ] || [ "$(envget zero_once)" != "$ONCE" ] || [ "$(envget boot_partition)" != boot ] || uv_armed; then
+		log "dry run: readback wrong or Optimize CPU armed meanwhile, stock put back"
+		setenv_checked "bootcmd|$STOCK_BOOTCMD" "boot_partition|boot" "zero_k_dry|" || log "dry run: putting stock back FAILED"
+		return 1
+	fi
+	return 0
+}
+# The stock path's allowlist check: returns on a listed unit or a proven near match, ends this boot otherwise
+# (skip, or a dry run armed for the next start). Only called with a stock bootcmd (sane).
+allow_gate() {
+	allow_ok && return 0
+	[ -n "$NEAR" ] || { log "skip: $why"; mark "$DIR/skip-$serial-$REL"; exit 0; }
+	case "$(envget zero_k_dry)" in
+	"try-$NEAR")
+		rm -f "$DIR/loader-skip-$serial"  # before the write: a power cut between the two must not leave a pass with a stale marker
+		setenv_checked "zero_k_dry|ok-$NEAR" || { log "dry run: pass not written, checked again next start"; exit 0; }
+		log "dry run passed: U-Boot $ub put the stock boot command back by itself, treated as listed from here on"
+		allow_ok && return 0
+		log "skip: $why"; exit 0 ;;
+	"bad-$NEAR") log "skip: U-Boot $ub failed the dry run (it does not save the one-shot start)"; mark "$DIR/skip-$serial-$REL"; exit 0 ;;
+	esac
+	uv_armed && { log "deferred dry run: Optimize CPU calibration armed"; exit 0; }
+	dry_arm && log "dry run armed: U-Boot $ub is not on the list. The next start is stock either way and shows whether this loader keeps the fallback"
+	exit 0
+}
+
 repair_stuck() {
 	log "STUCK ENV ($1): bootcmd='$(envget bootcmd)' boot_partition='$(envget boot_partition)', restoring stock"
 	setenv_checked "bootcmd|$STOCK_BOOTCMD" "boot_partition|boot" "zero_k|failed" "zero_k_bad|$1" "zero_k_fail|" \
@@ -526,15 +577,16 @@ if [ "$CMD" = revert ]; then
 		exit 0
 	fi
 	sane_base || rv_fail "refused: $why" "The Zero kernel could not be removed yet: the boot settings did not pass their checks."
-	case "$(envget bootcmd)" in "$STOCK_BOOTCMD"|"$ARMED") ;;
+	case "$(envget bootcmd)" in "$STOCK_BOOTCMD"|"$ARMED"|"$DRY") ;;
 	*) rv_fail "refused: bootcmd is neither stock nor ours" "The Zero kernel could not be removed yet: the boot settings are not what Zero expects." ;; esac
+	rv_dry=$(envget zero_k_dry); case "$rv_dry" in try-*) rv_dry= ;; esac  # a pending dry run goes, a result stays
 	rv_img=$(envget zero_k_img)  # read before step 1 replaces it: "writing" = a half image of ours, "restoring" = an
 	                             # undo cut short while it put recovery back (review 2026-11-19 finding 3)
 	# 1. env: from here on every power-on is stock. zero_k_bad stays (inert while zero_k=off): it is the memory of a
 	# kernel that stopped (a failed image, a loader that cannot do the one-shot), and enable puts zero_k=failed back
 	# from it, so an off-then-on never reinstalls an image that was stopped for failing. zero_k_img=restoring stays
 	# until recovery reads back as its original content, so a retry after a power cut finishes the restore.
-	setenv_checked "bootcmd|$STOCK_BOOTCMD" "boot_partition|boot" "zero_once|" "zero_k_img|restoring" "zero_k_fail|" "zero_k|off" \
+	setenv_checked "bootcmd|$STOCK_BOOTCMD" "boot_partition|boot" "zero_once|" "zero_k_dry|$rv_dry" "zero_k_img|restoring" "zero_k_fail|" "zero_k|off" \
 		|| rv_fail "env write failed" "The Zero kernel could not be removed yet: writing the boot settings failed."
 	# 2. recovery back to its original content, only when it holds ours or a half write of ours (critique M4)
 	rv_bad=
@@ -632,6 +684,7 @@ if [ "$CMD" = enable ]; then
 	for en_m in "$DIR/stop-$serial-"* "$DIR/skip-$serial-"* "$BDIR/stop-$serial" "$BDIR/skip-$serial"; do
 		[ -e "$en_m" ] && log "enable: ${en_m##*/} kept (a failed check or an unknown firmware, not an undo)"
 	done
+	case "$(envget zero_k_dry)" in bad-*) log "enable: zero_k_dry=$(envget zero_k_dry) kept (this U-Boot build failed the dry run, not an undo)" ;; esac
 	rm -f "$EPEND" "$EN_TRIG" "$SD/enable-zero-kernel-FAILED.txt"; sync
 	if [ -n "$en_set" ]; then log "enable: cleared$en_what, the boot settings and kernel come back through the normal path"
 	else log "enable: no undo in the env, nothing to turn back on"; fi
@@ -641,6 +694,12 @@ fi
 # ================================ disarm ================================
 if [ "$CMD" = disarm ]; then
 	ENV=$(fw_printenv 2>/dev/null)
+	if [ "$(envget bootcmd)" = "$DRY" ]; then  # a dry run armed for the next start: off, redone at a later start
+		sane_base || { log "disarm refused: $why"; exit 1; }
+		setenv_checked "bootcmd|$STOCK_BOOTCMD" "boot_partition|boot" "zero_k_dry|" || { log "disarm of the dry run FAILED"; exit 1; }
+		log "dry run disarmed (Optimize CPU): redone at a later start"
+		exit 0
+	fi
 	envhas zero_k || exit 0
 	sane_base || { log "disarm refused: $why"; exit 1; }
 	[ "$(envget bootcmd)" = "$ARMED" ] || [ "$(envget boot_partition)" != boot ] || exit 0
@@ -669,6 +728,23 @@ if sane_base; then
 		setenv_checked "bootcmd|$STOCK_BOOTCMD" "boot_partition|boot" || { repair_stuck loader-skip; exit 0; }
 		mark "$DIR/loader-skip-$serial"
 		st_read; IMG_ID=$ST_I; st_write menu "$ST_N"  # benign: not a kernel failure
+	fi
+	if [ "$(envget bootcmd)" = "$DRY" ]; then
+		# a dry run the loader did not save. As above, once may be a loader path that skips bootcmd: stock goes back
+		# and allow_gate arms the dry run again below. Twice before a pass is final for this U-Boot build.
+		# The verdict is only for the build the pending try- names: after a loader change the new build gets its own run.
+		# The marker goes with the verdict (bad- carries it from here), or the ARMED path above would inherit the count.
+		if [ -f "$DIR/loader-skip-$serial" ] && [ "$(envget zero_k_dry)" = "try-$(printf %s "$ub" | tr -cd 0-9)" ]; then
+			setenv_checked "bootcmd|$STOCK_BOOTCMD" "boot_partition|boot" "zero_k_dry|bad-$(printf %s "$ub" | tr -cd 0-9)" \
+				|| { log "dry run: putting stock back failed, tried again next start"; exit 0; }
+			rm -f "$DIR/loader-skip-$serial"
+			log "dry run FAILED: U-Boot $ub did not put the stock boot command back. The Zero kernel stays off on this loader build; nothing was installed"
+			drynote "$ub"
+		else
+			log "dry run: the boot command was not cleared (charger power-on?): stock put back, armed again below; final if it repeats"
+			setenv_checked "bootcmd|$STOCK_BOOTCMD" "boot_partition|boot" "zero_k_dry|" || exit 0
+			mark "$DIR/loader-skip-$serial"
+		fi
 	fi
 	if [ "$(envget boot_partition)" != boot ] && envhas zero_k; then repair_stuck loader-partition; exit 0; fi
 else
@@ -742,7 +818,7 @@ case "$osr" in
 	case "$zk" in
 	off) mark "$DIR/off-$serial"; exit 0 ;;
 	on)
-		allow_ok || { log "skip: $why"; mark "$DIR/skip-$serial-$REL"; exit 0; }  # e.g. a firmware update while armed
+		allow_gate  # e.g. a firmware update while armed: skipped, or a dry run when only the U-Boot build is new
 		# the guard's no-card restart (rc/guard): benign the first time (a slow card, or none put in), counted when it
 		# repeats before a zero start reaches this script, so a card our kernel cannot read stops after MAXFAIL
 		if [ "$ST_W" = nocard ]; then
@@ -786,12 +862,13 @@ case "$osr" in
 		# MAXUNCLEAN sessions in a row uncleanly (also the dark-screen escape), stopped for that image only.
 		case "$zbad" in loader-*) mark "$DIR/stop-$serial-$REL"; exit 0 ;; esac
 		[ "${zbad#unclean:}" = "$IMG_ID" ] || [ -z "$zbad" ] && { mark "$DIR/stop-$serial-$REL"; exit 0; }
+		allow_gate  # as on an install: a retry never arms on a firmware or U-Boot build that is not listed or proven
 		log "retrying with new image $IMG_ID (failed before on $zbad)"
 		update_and_arm on
 		;;
 	installing|"")
 		# fresh install, or one interrupted by a power cut (zero_k=installing, zero_k_img=writing)
-		allow_ok || { log "skip: $why"; mark "$DIR/skip-$serial-$REL"; exit 0; }
+		allow_gate
 		uv_armed && { log "deferred install: Optimize CPU calibration armed"; exit 0; }
 		rec_kind
 		case "$REC_KIND" in

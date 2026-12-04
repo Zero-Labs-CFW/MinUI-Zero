@@ -119,7 +119,12 @@ for a in "$SHARED/../tg5040/undervolt/ARMED" "$SD/.userdata/tg5040/undervolt/ARM
 	[ -f "$a" ] && { log "deferred: Optimize CPU calibration armed"; exit 0; }
 done
 
-sane || { log "skip: $why"; mark "$SKIP"; exit 0; }
+# zerokernel.sh's dry run (its DRY value) left armed by a loader that did not clear it: zerokernel.sh boot, next in
+# the chain, puts stock back. Not a reason to skip this device for good.
+sane || {
+	echo "$ENV" | grep -qx "bootcmd=run zero_once; run setargs_nand boot_normal" && { log "deferred: Zero kernel dry run still armed"; exit 0; }
+	log "skip: $why"; mark "$SKIP"; exit 0
+}
 case " $cmdline " in *" loglevel=8 "*) ;; *) exit 0 ;; esac
 zfb=$(envget zero_fast_boot)
 lvl=$(envget loglevel)
