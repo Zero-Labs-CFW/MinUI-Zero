@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
 #include <alsa/asoundlib.h>
 
 #include "msettings.h"
@@ -46,6 +48,14 @@ static void dispdbg_cmd(const char* cmd, const char* param) {
 	if (param) putStr(DISPDBG "param", param);
 	putStr(DISPDBG "start", "1");
 }
+// BaseOS (/etc/baseos-release) sets the backlight with one /dev/disp ioctl, as NextUI does on this family
+// (nextui/main workspace/h700/libmsettings/msettings.c:731-739, DISP_LCD_SET_BRIGHTNESS = 0x102).
+#define DISP_LCD_SET_BRIGHTNESS 0x102
+static int on_baseos(void) {
+	static int baseos = -1;
+	if (baseos < 0) baseos = access("/etc/baseos-release", F_OK) == 0;
+	return baseos;
+}
 
 // Volume drives the codec's 'digital volume' mixer via libasound in-process (snd_mixer), NOT a
 // forked amixer. MinUI Zero removes pipewire — a headless rootfs can't autolaunch its D-Bus session
@@ -72,7 +82,8 @@ static void vol_open(void) {
 	snd_mixer_selem_id_alloca(&sid);
 	snd_mixer_selem_id_set_index(sid, 0);
 	snd_mixer_selem_id_set_name(sid, VOL_CTL);
-	if (snd_mixer_attach(vol_mixer, "hw:0") < 0 ||
+	// The codec by card name (BaseOS lists 0 audiocodec, 1 ahubdam, 2 ahubhdmi), card 0 if no card has that name
+	if ((snd_mixer_attach(vol_mixer, "hw:audiocodec") < 0 && snd_mixer_attach(vol_mixer, "hw:0") < 0) ||
 	    snd_mixer_selem_register(vol_mixer, NULL, NULL) < 0 ||
 	    snd_mixer_load(vol_mixer) < 0 ||
 	    !(vol_elem = snd_mixer_find_selem(vol_mixer, sid))) {
@@ -209,6 +220,15 @@ int GetBrightness(void) { // -4..10 UI (below 0 = night steps)
 int GetVolume(void) { return cur_vol; }
 
 void SetRawBrightness(int value) { // 0-255
+	if (on_baseos()) {
+		int fd = open("/dev/disp", O_RDWR);
+		if (fd >= 0) {
+			unsigned long param[4] = { 0, (unsigned long)value, 0, 0 };
+			ioctl(fd, DISP_LCD_SET_BRIGHTNESS, param);
+			close(fd);
+		}
+		return;
+	}
 	char buf[16];
 	snprintf(buf, sizeof(buf), "%d", value);
 	dispdbg_cmd("setbl", buf);

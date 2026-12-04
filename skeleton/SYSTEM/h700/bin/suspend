@@ -27,6 +27,12 @@ before() {
 			if [ "$n" = wpa_supplicant ]; then wpa_running=1; fi
 		done
 	fi
+	if [ -f /etc/baseos-release ]; then
+		# BaseOS: the teardown of the bring-up bin/wifi-up.sh did (supplicant, udhcpc, wlan0 down). The muOS lines
+		# below left udhcpc running there.
+		sh "$(dirname "$0")/wifi-up.sh" stop || true
+		return 0
+	fi
 	# keepalive.sh (muOS's own rtw_power_mgnt=0 idle-drop fix) pings on a timer and dhcpcd holds a
 	# lease timer; both are started BY net.sh connect, so tearing down wpa_supplicant alone left two
 	# processes waking the box and racing the reconnect below.
@@ -55,16 +61,10 @@ after() {
 			for r in /sys/class/rfkill/rfkill*; do
 				if [ "$(cat "$r/type" 2>/dev/null || true)" = bluetooth ]; then echo 0 > "$r/state" 2>/dev/null || true; fi
 			done
-		elif [ -f /etc/baseos-release ] && [ -f /tmp/wpa.conf ]; then
-			# BaseOS: the same supplicant and client bin/wifi-up.sh started at boot, from the config it wrote.
-			# One client: the boot one may still be running.
-			for c in /proc/[0-9]*/comm; do
-				n=; read -r n < "$c" 2>/dev/null || true
-				if [ "$n" = udhcpc ]; then p=${c#/proc/}; kill "${p%/comm}" 2>/dev/null || true; fi
-			done
-			ifconfig wlan0 up 2>/dev/null || ip link set wlan0 up 2>/dev/null || true
-			wpa_supplicant -B -i wlan0 -c /tmp/wpa.conf 2>/dev/null || true
-			( udhcpc -i wlan0 -b >/dev/null 2>&1 & )
+		elif [ -f /etc/baseos-release ]; then
+			# BaseOS: the boot bring-up itself, bin/wifi-up.sh start (wifi.txt again, one supplicant and one client).
+			# Already in the background (the caller runs after with &).
+			sh "$(dirname "$0")/wifi-up.sh" start >/dev/null 2>&1 || true
 		elif [ -f /etc/wpa_supplicant.conf ]; then
 			# Fallback only if the donor script is missing (it is not, on our image).
 			ifconfig wlan0 up 2>/dev/null || true

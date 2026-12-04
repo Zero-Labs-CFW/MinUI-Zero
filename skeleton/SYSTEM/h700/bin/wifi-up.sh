@@ -3,6 +3,37 @@
 # MinUI.pak/launch.sh (which keeps the reconnect monitor and SSH) and from Tools > WiFi on TURN ON
 # (Dan, 2026-09-16: no reboot to turn it on). Credentials are USER-SUPPLIED and never baked into an
 # image: wifi.txt at the card root, one "SSID:password" line, # comments.
+#   wifi-up.sh [start]   the connect (every existing caller, no argument)
+#   wifi-up.sh stop      the bare layer's teardown, for bin/suspend on BaseOS (NextUI's wifi_init.sh start/stop
+#                        shape): supplicant and client gone, wlan0 down. No rfkill: start brings it straight back.
+# Supplicant and client gone, and waited for: a supplicant still in its exit cleanup races the next one's control
+# socket (BaseOS systemctl stop_supplicant waits for the same reason). TERM, up to about 2 s, then KILL.
+# By comm: this rootfs has no pidof. udhcpc too, which the suspend teardown used to leave running.
+_netkill() {
+	_p=
+	for _c in /proc/[0-9]*/comm; do
+		read -r _n < "$_c" 2>/dev/null || continue
+		case "$_n" in wpa_supplicant|udhcpc) _k=${_c#/proc/}; _p="$_p ${_k%/comm}" ;; esac
+	done
+	[ -n "$_p" ] || return 0
+	kill $_p 2>/dev/null
+	_i=0
+	while [ "$_i" -lt 10 ]; do
+		_a=; for _k in $_p; do kill -0 "$_k" 2>/dev/null && _a="$_a $_k"; done
+		_p=$_a; [ -n "$_p" ] || return 0
+		sleep 0.2 2>/dev/null || sleep 1
+		_i=$((_i + 1))
+	done
+	kill -9 $_p 2>/dev/null
+}
+case "${1:-start}" in
+	start) ;;
+	stop)
+		_netkill
+		ip link set wlan0 down 2>/dev/null || ifconfig wlan0 down 2>/dev/null
+		exit 0 ;;
+	*) echo "usage: wifi-up.sh [start|stop]" >&2; exit 2 ;;
+esac
 SD="${SDCARD_PATH:?}"
 LOG="${LOGS_PATH:?}/launch.txt"
 
@@ -50,11 +81,7 @@ else
 	  echo "}"; } > "$_conf"
 	chmod 600 "$_conf"
 	# one supplicant and one client: Off cannot always stop them here, so On started a second of each (Fable review).
-	# By comm: this rootfs has no pidof.
-	for _c in /proc/[0-9]*/comm; do
-		read -r _n < "$_c" 2>/dev/null || continue
-		case "$_n" in wpa_supplicant|udhcpc) _k=${_c#/proc/}; kill "${_k%/comm}" 2>/dev/null ;; esac
-	done
+	_netkill
 	wpa_supplicant -B -i wlan0 -c "$_conf" >> "$LOG" 2>&1
 	# udhcpc, not dhcpcd: busybox provides it and it is already in the rootfs. No -q: it stays and renews the lease.
 	udhcpc -i wlan0 -b >> "$LOG" 2>&1 &

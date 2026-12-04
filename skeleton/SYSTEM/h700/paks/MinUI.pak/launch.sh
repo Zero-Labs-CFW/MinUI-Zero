@@ -65,6 +65,10 @@ export CHEATS_PATH="$SDCARD_PATH/Cheats"
 export USERDATA_PATH="$SDCARD_PATH/.userdata/$PLATFORM"
 export SHARED_USERDATA_PATH="$SDCARD_PATH/.userdata/shared"
 export LOGS_PATH="$USERDATA_PATH/logs"
+# BaseOS: HOME on the card, as NextUI does (nextui/main MinUI.pak/launch.sh:21) and every emu pak here already does
+# for its own process, so anything that writes under HOME (an .asoundrc, a tool's dotfile) lands on the writable
+# card. BaseOS's dropbear is its own process with its own HOME; Zero's card dropbear (/root/.ssh) never runs there.
+[ -n "$BASEOS" ] && export HOME="$USERDATA_PATH"
 # zero_rotate_prev_log, zero_rotate_prev_log_cmd and zero_boot_receipt: one copy for every platform. A card without
 # it (a partial deploy) gets do-nothing stand-ins: no rotation or receipt, and no "not found" on every launch.
 if [ -f "$SDCARD_PATH/.system/res/zero-log.sh" ]; then . "$SDCARD_PATH/.system/res/zero-log.sh"
@@ -79,26 +83,33 @@ export DATETIME_PATH="$SHARED_USERDATA_PATH/datetime.txt"
 # There is deliberately NO device-tree fallback: this board reports "sun50iw9" for both models, so
 # any match against it is a coin flip that reads as certainty (2026-08-27).
 # On BaseOS none of those exist and one payload serves every board, so BaseOS's own target id (BASEOS_TARGET,
-# exported from /etc/baseos-release by its frontend-session) is the only source, mapped to the ids platform.c
-# matches exactly (gen-boards.sh drops the "rg35xx-" prefix). No guess and no Plus fallback there: an unknown
-# target keeps its own name, and the check after the log is open says so loudly.
+# exported from /etc/baseos-release by its frontend-session) is the only source. bin/board takes it as is and names
+# its row, whose id (without "rg35xx-", as gen-boards.sh writes it) is what platform.c matches exactly. No guess and
+# no Plus fallback there: an unknown target keeps its own name, and the check after the log is open says so loudly.
+# BaseOS boots each board's stock device tree, not our image's panel timings, so the boards.txt hz column (measured
+# on our image) does not apply: the rate is NextUI's per-target table instead (nextui/main
+# workspace/h700/platform/platform.c:202-212, DTB-derived or measured on stock timings). The Plus agrees with
+# gate 0: fbset 59.257 against NextUI 59.256. An unknown target paces at the boards.txt default below.
 DEVICE=""
+_bhz=
 if [ -n "$BASEOS" ]; then
 	_bt=${BASEOS_TARGET:-$(sed -n 's/^BASEOS_TARGET=//p' /etc/baseos-release 2>/dev/null)}
 	_bt=$(echo "$_bt" | tr -d '"' | tr 'A-Z' 'a-z')
-	case "$_bt" in
-		rg35xxplus) DEVICE=plus ;;
-		rg35xxh)    DEVICE=h ;;
-		rg35xxpro)  DEVICE=pro ;;
-		rg35xxsp)   DEVICE=sp ;;
-		rg40xxh)    DEVICE=rg40xx-h ;;
-		rg40xxv)    DEVICE=rg40xx-v ;;
-		rgcubexx)   DEVICE=rgcubexx-h ;;
-		rg28xx)     DEVICE=rg28xx-h ;;
-		rg34xx)     DEVICE=rg34xx-h ;;
-		rg34xxsp)   DEVICE=rg34xx-sp ;;
-		rgsp)       DEVICE=rgsp ;;
-		*)          DEVICE=${_bt:-unknown} ;;
+	DEVICE=$(sh "$SYSTEM_PATH/bin/board" id "$_bt" 2>/dev/null)
+	DEVICE=${DEVICE#rg35xx-}
+	[ -n "$DEVICE" ] || DEVICE=${_bt:-unknown}
+	case "$_bt" in   # nextui/main workspace/h700/platform/platform.c line per value
+		rg28xx)     _bhz=57.7317 ;;   # :202
+		rg34xx)     _bhz=59.155 ;;    # :203
+		rg34xxsp)   _bhz=59.5691 ;;   # :204
+		rg35xxplus) _bhz=59.256 ;;    # :205
+		rg35xxh)    _bhz=59.032 ;;    # :206
+		rg35xxpro)  _bhz=59.032 ;;    # :207
+		rg35xxsp)   _bhz=59.524 ;;    # :208
+		rg40xxh)    _bhz=59.710 ;;    # :209
+		rg40xxv)    _bhz=59.7104 ;;   # :210
+		rgcubexx)   _bhz=59.593 ;;    # :211
+		rgsp)       _bhz=59.5691 ;;   # :212
 	esac
 else
 	[ -f "$SYSTEM_PATH/board" ] && DEVICE=$(cat "$SYSTEM_PATH/board" 2>/dev/null | tr -d ' \n')
@@ -118,8 +129,10 @@ export SDL_VIDEODRIVER=dummy
 # no display-engine config to a host that owns it. The DE layer is an A/B for later, on measurement.
 [ -n "$BASEOS" ] && export ZERO_H700_FB=1
 # DEVICE properties, so they live here rather than being repeated by all 15 emu paks (2026-08-26).
-# Panel refresh per board: the hz column of boards.txt (rates and their provenance live there).
-_hz=$(sh "$SYSTEM_PATH/bin/board" hz 2>/dev/null)
+# Panel refresh per board: the hz column of boards.txt (rates and their provenance live there), or on BaseOS the
+# per-target rate set with DEVICE above.
+_hz=$_bhz
+[ -n "$_hz" ] || _hz=$(sh "$SYSTEM_PATH/bin/board" hz 2>/dev/null)
 export MINARCH_PANEL_FPS=${_hz:-59.9777}   # an unknown board paces as the Plus
 # Occupancy servo (DRC on ring fill, as RetroArch/NextUI do): required on every platform since the
 # ring was resized and the loop became video-clocked (2026-10-03). Without it a few ppm of
@@ -184,6 +197,11 @@ _pin() { # <gpio> <low|high>
 [ -n "$BASEOS" ] || for _p in $(sh "$SYSTEM_PATH/bin/board" pins 2>/dev/null | tr , ' '); do
 	[ "$_p" = - ] || _pin "${_p%%:*}" "${_p#*:}"
 done
+# BaseOS, RGB LED boards: the stock kernel leaves the LED MCU powered, so drop its rail (axp2202 mcu_pwr) and the
+# LEDs stay dark, the LEDs-off default. 0 is off: NextUI's bin/suspend cuts the same rail with 0 so the LEDs go
+# dark in sleep (nextui/main skeleton/SYSTEM/h700/bin/suspend:22-24). The Plus has no such node (gate 0).
+_mcu=/sys/class/power_supply/axp2202-battery/mcu_pwr
+[ -n "$BASEOS" ] && [ -e "$_mcu" ] && { echo 0 > "$_mcu" 2>/dev/null; echo "leds: mcu_pwr $(cat "$_mcu" 2>/dev/null)" >> "$LOG"; }
 
 # --- clock: the board has no battery-backed RTC, so a cold boot starts in 1970 ----------------
 if [ "$(date +%Y)" -lt 2025 ] && [ -f "$DATETIME_PATH" ]; then
@@ -231,8 +249,12 @@ _cap=1512000
 for _f in $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_frequencies 2>/dev/null); do
 	case "$_f" in ''|*[!0-9]*) continue ;; esac
 	[ "${_top:-0}" -lt "$_f" ] && _top=$_f
+	{ [ -z "$_low" ] || [ "$_low" -gt "$_f" ]; } && _low=$_f
 done
 [ -n "$_top" ] && [ "$_top" -lt "$_cap" ] && _cap=$_top
+# BaseOS boots on the performance governor (gate 0, the Plus: OPP 480000..1512000), so the floor is not known to be
+# the lowest step: put it there, as NextUI's governor.sh does, so schedutil can idle all the way down.
+[ -n "$BASEOS" ] && [ -n "$_low" ] && echo $_low > /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq 2>/dev/null
 echo $_cap > /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null
 echo "cpu ceiling: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null) of $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_frequencies 2>/dev/null)" >> "$LOG"
 # Same rule for the GPU: 648 MHz, the Plus tree's top. The H/Pro/SP/40XX trees add 756 MHz at 1.000 V
@@ -252,6 +274,14 @@ done
 # "SSID:password" line, # comments. No wifi.txt means none of this runs and the radio stays down,
 # which is the efficient default MinUI wants anyway.
 WIFI_TXT="$SDCARD_PATH/wifi.txt"
+# BaseOS: Bluetooth off, the radios-off default. rcS loads rtl_btlpm (v1.5.4 rcS:189) and never blocks it, and Zero
+# has no Bluetooth use. Run by its own job below once the radio has settled (wlan0 up, rcS's radio steps done), with
+# or without wifi.txt. A board with no Bluetooth rfkill entry makes it a no-op. An A/B for the idle drain, not yet measured.
+_bt_off() {
+	if command -v rfkill >/dev/null 2>&1; then rfkill block bluetooth 2>/dev/null
+	else for _r in /sys/class/rfkill/rfkill*; do [ "$(cat "$_r/type" 2>/dev/null)" = bluetooth ] && echo 0 > "$_r/state" 2>/dev/null; done; fi
+	echo "radio: bluetooth blocked" >> "$LOG"
+}
 # a board with no radio (bin/board radio: the RG28XX) skips the bring-up and the monitor, as minui-frontend.sh does
 # Not again on a respawn while the previous run's bring-up or reconnect monitor is alive.
 _running wifi || _running wifimon || { ( if [ -f "$WIFI_TXT" ] && [ "$(sh "$SYSTEM_PATH/bin/board" radio 2>/dev/null)" != none ]; then
@@ -344,6 +374,20 @@ if [ -n "$BASEOS" ] && [ ! -f "$WIFI_TXT" ] && [ "$(sh "$SYSTEM_PATH/bin/board" 
 	  echo "radio: wifi off (no wifi.txt)" >> "$LOG" ) &
 	echo $! > /tmp/zero-radiooff.pid
 fi
+# Bluetooth off on BaseOS, on its own so no wifi.txt state can skip it (a wifi.txt with no usable line, or Settings >
+# WiFi On during the wait above). Same wait as above: wlan0 up or 40 s, then rcS's radio steps are done.
+if [ -n "$BASEOS" ] && [ "$(sh "$SYSTEM_PATH/bin/board" radio 2>/dev/null)" != none ] && ! _running btoff; then
+	( _n=0
+	  while [ "$_n" -lt 80 ]; do
+		_fl=$(cat /sys/class/net/wlan0/flags 2>/dev/null)
+		case "$_fl" in 0x*) [ $(( _fl & 1 )) = 1 ] && break ;; esac   # IFF_UP
+		sleep 0.5 2>/dev/null || sleep 1
+		_n=$((_n + 1))
+	  done
+	  sleep 1
+	  _bt_off ) &
+	echo $! > /tmp/zero-btoff.pid
+fi
 
 # --- boot-time readahead ----------------------------------------------------------------------
 # The FIRST launch after a boot is the slow one: everything it touches is cold on a ~10MB/s card.
@@ -355,10 +399,12 @@ fi
 # SDL_VIDEODRIVER=dummy, that driver is absent from this SDL build, video init fails and we present
 # through the DE hardware scaler. VERIFIED on-device 2026-08-26 in both the menu and a running game:
 # no libmali/EGL/GLES mapping, no /dev/mali0 fd. Reading it was pure waste at every boot.
+# BaseOS has no SDL2 of its own: the payload bundles it in $SYSTEM_PATH/lib, so warm those copies there.
 _running readahead || { ( nice -n 19 sh -c '
 	sleep 3
-	for f in /usr/lib/libSDL2-2.0.so.0 /usr/lib/libSDL2_image-2.0.so.0 \
-	         /usr/lib/libSDL2_ttf-2.0.so.0 "$SYSTEM_PATH/bin/minarch.elf" \
+	L=/usr/lib; [ -f /etc/baseos-release ] && L="$SYSTEM_PATH/lib"
+	for f in "$L/libSDL2-2.0.so.0" "$L/libSDL2_image-2.0.so.0" \
+	         "$L/libSDL2_ttf-2.0.so.0" "$SYSTEM_PATH/bin/minarch.elf" \
 	         "$SYSTEM_PATH/lib/libmsettings.so"; do
 		[ -f "$f" ] && cat "$f" > /dev/null 2>&1
 	done

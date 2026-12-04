@@ -2966,12 +2966,16 @@ static void PWR_enterSleep(void) {
 	else {
 		PLAT_enableBacklight(0);
 	}
+#ifndef GOV_PLATFORM_H700 // h700 ships no keymon (workspace/h700/makefile): skip a fork and a /proc scan per sleep
 	system("killall -STOP keymon.elf");
+#endif
 	
 	sync();
 }
 static void PWR_exitSleep(void) {
+#ifndef GOV_PLATFORM_H700 // no keymon on h700 (see PWR_enterSleep)
 	system("killall -CONT keymon.elf");
+#endif
 	// Reopen the audio device BEFORE re-applying volume. SND_resume() can do a full device open, and
 	// opening the PCM can perturb the codec's volume register (DAPM power-up on h700) — so setting
 	// volume first would be silently undone, leaving audio dead after wake (audit 2026-08-07). This

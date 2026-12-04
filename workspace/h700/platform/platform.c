@@ -82,6 +82,25 @@ static const H700Board* h700_board(void) {
 		if (!strcmp(d, h700_boards[i].dev)) return &h700_boards[i];
 	return NULL;
 }
+// BaseOS names the panel turn itself: BASEOS_PANEL_ROTATION_CCW in /etc/baseos-release (90 on the RG28XX, 0 on
+// every other target), read the way its fbsplash reads it (BaseOS src/fbsplash.c panel_rotation). Its 90 CCW is
+// h700_rotate 270 and its 270 CCW is h700_rotate 90 (same pixel mapping as fbsplash rotate_point); 180 has no
+// rotate path here, so it reads as 0. -1 = not BaseOS, or a release file without the key: boards.txt decides.
+static int h700_baseos_rotate(void) {
+	static const char key[] = "BASEOS_PANEL_ROTATION_CCW=";
+	FILE* f = fopen("/etc/baseos-release", "r");
+	if (!f) return -1;
+	char line[160];
+	int rot = -1;
+	while (fgets(line, sizeof(line), f)) {
+		if (strncmp(line, key, sizeof(key) - 1)) continue;
+		int ccw = atoi(line + sizeof(key) - 1);
+		rot = ccw == 90 ? 270 : ccw == 270 ? 90 : 0;
+		break;
+	}
+	fclose(f);
+	return rot;
+}
 __attribute__((constructor)) static void h700_geometry_init(void) {
 	const H700Board* b = h700_board(); // unknown or unset: the 640x480 defaults above (the Plus)
 	const char* g = getenv("ZERO_H700_GEOMETRY");
@@ -90,6 +109,8 @@ __attribute__((constructor)) static void h700_geometry_init(void) {
 	                getenv("DEVICE") ? getenv("DEVICE") : "");
 	if (b) { h700_fixed_w = b->w; h700_fixed_h = b->h; h700_rotate = b->rot; h700_row_count = b->rows; h700_padding = b->pad;
 	         h700_scale_num = b->snum; h700_scale_den = b->sden; h700_scale_name = b->sname; }
+	int baseos_rot = h700_baseos_rotate();
+	if (baseos_rot >= 0) h700_rotate = baseos_rot;
 	if (g && g[0]) {
 		int w = 0, h = 0, r = 0;
 		if (sscanf(g, "%dx%dr%d", &w, &h, &r) >= 2 && w >= 320 && h >= 240 && w <= 1024 && h <= 768) {
@@ -1503,6 +1524,19 @@ void PLAT_powerOff(void) {
 	VIB_quit();
 	PWR_quit();
 	GFX_quit();
+	// BaseOS: zero all of fb0 (640x480, virtual 640x960 on the Plus, both pages) so no stale frame is left on the
+	// panel through the power-off, as NextUI does after GFX_quit (nextui/main workspace/h700/platform/platform.c:732).
+	if (exists("/etc/baseos-release")) {
+		int fd = open("/dev/fb0", O_RDWR);
+		struct fb_var_screeninfo v;
+		struct fb_fix_screeninfo fx;
+		if (fd >= 0 && !ioctl(fd, FBIOGET_VSCREENINFO, &v) && !ioctl(fd, FBIOGET_FSCREENINFO, &fx)) {
+			size_t n = (size_t)fx.line_length * v.yres_virtual;
+			void* p = mmap(NULL, n, PROT_READ|PROT_WRITE, MAP_SHARED, fd, 0);
+			if (p != MAP_FAILED) { memset(p, 0, n); munmap(p, n); }
+		}
+		if (fd >= 0) close(fd);
+	}
 	exit(0);
 }
 
