@@ -99,6 +99,105 @@ wifi_on() {
 	sh "$SYSTEM_PATH/bin/wifi-up.sh" >/dev/null 2>&1 &
 }
 
+# Time Zone and Network Time (BaseOS only). Both are BaseOS's own settings, driven through its timedatectl (the
+# interface NextUI uses there): the zone lives in /data/timezone and applies to the whole system at once, network
+# time is off until asked for and then sets the clock whenever WiFi is up. Elsewhere the clock is set by hand in
+# Date & Time, which opens the clock directly. One line per zone choice, west to east: LABEL|ZONE.
+TZ_LIST="Hawaii|Pacific/Honolulu
+Alaska|America/Anchorage
+Pacific (US)|America/Los_Angeles
+Arizona|America/Phoenix
+Mountain (US)|America/Denver
+Central (US)|America/Chicago
+Mexico City|America/Mexico_City
+Eastern (US)|America/New_York
+Bogota, Lima|America/Bogota
+Halifax|America/Halifax
+Santiago|America/Santiago
+Sao Paulo|America/Sao_Paulo
+Buenos Aires|America/Argentina/Buenos_Aires
+Newfoundland|America/St_Johns
+UTC|Etc/UTC
+London, Lisbon|Europe/London
+Lagos|Africa/Lagos
+Paris, Berlin|Europe/Paris
+Cairo|Africa/Cairo
+Johannesburg|Africa/Johannesburg
+Athens, Helsinki|Europe/Athens
+Istanbul|Europe/Istanbul
+Moscow|Europe/Moscow
+Nairobi|Africa/Nairobi
+Tehran|Asia/Tehran
+Dubai|Asia/Dubai
+Karachi|Asia/Karachi
+India|Asia/Kolkata
+Kathmandu|Asia/Kathmandu
+Dhaka|Asia/Dhaka
+Bangkok, Jakarta|Asia/Bangkok
+Singapore, Manila|Asia/Singapore
+Beijing, Hong Kong|Asia/Shanghai
+Perth|Australia/Perth
+Tokyo, Seoul|Asia/Tokyo
+Adelaide|Australia/Adelaide
+Brisbane|Australia/Brisbane
+Sydney|Australia/Sydney
+Auckland|Pacific/Auckland"
+tz_current() { timedatectl show -p Timezone --value 2>/dev/null; }
+tz_label() { # the list's label for a zone name, empty for a zone the list does not carry
+	ZIFS=$IFS; IFS='
+'
+	for ZE in $TZ_LIST; do [ "${ZE#*|}" = "$1" ] && { echo "${ZE%%|*}"; break; }; done
+	IFS=$ZIFS
+}
+tz_clock() { if [ -f "$USERDATA_PATH/show_24hour" ]; then TZ="$1" date '+%H:%M'; else TZ="$1" date '+%I:%M %p' | sed 's/^0//'; fi; }
+tz_pick() { # one row per zone showing the time there now: pick the row that matches your watch
+	set --
+	ZI=0
+	ZIFS=$IFS; IFS='
+'
+	for ZE in $TZ_LIST; do
+		ZI=$((ZI+1)); ZZ=${ZE#*|}
+		[ -e "/usr/share/zoneinfo/$ZZ" ] || continue
+		set -- "$@" "z$ZI" "${ZE%%|*}" "" "$(tz_clock "$ZZ")" "$ZZ"
+	done
+	IFS=$ZIFS
+	ZI=$(settings.elf --title "Time Zone" "$@" | sed -n 's/^OPEN=z//p')
+	[ -n "$ZI" ] || return 0
+	ZZ=$(echo "$TZ_LIST" | sed -n "${ZI}p"); ZZ=${ZZ#*|}
+	[ -n "$ZZ" ] || return 0
+	timedatectl set-timezone "$ZZ" 2>/dev/null || say.elf "Could not set the time zone."
+}
+dt_menu() { # BaseOS: Date & Time opens this screen, zone above the clock (a time typed first moves by the zone
+	# offset when a zone is picked afterwards). Names differ from the main loop's, which is mid-iteration here.
+	while :; do
+		ZNOW=$(tz_current); ZLBL=$(tz_label "$ZNOW"); ZLBL=${ZLBL:-${ZNOW:-UTC}}
+		[ -s /data/timezone ] || ZLBL="Not set"
+		# Network Time's description is its status when On (settings.elf reports changes on exit, so a toggle made
+		# here shows its status on the next visit). Set Clock is hidden while it is On: the next sync would
+		# overwrite a time typed by hand.
+		NT=Off; NTD="On: the clock sets itself from the\ninternet whenever WiFi is up."
+		if [ "$(timedatectl show -p NTP --value 2>/dev/null)" = yes ]; then
+			NT=On; NTD="Waiting for WiFi to set the clock.\nSet Clock is hidden while this is On."
+			[ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ] && NTD="Clock set from the internet.\nSet Clock is hidden while this is On."
+		fi
+		if [ -f "$USERDATA_PATH/show_24hour" ]; then DNOW=$(date '+%H:%M'); else DNOW=$(date '+%I:%M %p' | sed 's/^0//'); fi
+		DOUT=$(settings.elf --title "Date & Time" \
+			timezone "Time Zone" "" "$ZLBL" "Press A to pick where you are, so the\nclock shows your local time." \
+			nettime "Network Time" "On|Off" "$NT" "$NTD" \
+			"setclock?nettime=Off" "Set Clock" "" "$DNOW" "Press A to set by hand. Pick the\nTime Zone first.")
+		DAGAIN=0
+		for DL in $DOUT; do
+			case "$DL" in
+				OPEN=timezone) tz_pick; DAGAIN=1 ;;
+				nettime=On)    timedatectl set-ntp true >/dev/null 2>&1 ;;
+				nettime=Off)   timedatectl set-ntp false >/dev/null 2>&1 ;;
+				OPEN=setclock) clock.elf; DAGAIN=1 ;;
+			esac
+		done
+		[ "$DAGAIN" = "1" ] || break
+	done
+}
+
 while :; do
 	set --
 	set -- "$@" recents   "Recents"   "On|Off" "$(flag_off "$NO_RECENTS")"   "On: Recently Played on the main menu.\nOff: hidden, and plays are not recorded."
@@ -154,7 +253,11 @@ while :; do
 	fi
 	# same 12/24 h choice as the clock tool and the menu clock (clock.elf keeps it in show_24hour)
 	if [ -f "$USERDATA_PATH/show_24hour" ]; then NOW=$(date '+%H:%M'); else NOW=$(date '+%I:%M %p' | sed 's/^0//'); fi
-	set -- "$@" datetime "Date & Time" "" "$NOW" "Press A to set. The clock can also\nshow on the main menu."
+	if [ -n "$BASEOS" ]; then # one row; the zone, network time and the clock share its screen (dt_menu)
+		set -- "$@" datetime "Date & Time" "" "$NOW" "Press A for the time zone, network\ntime and the clock."
+	else
+		set -- "$@" datetime "Date & Time" "" "$NOW" "Press A to set. The clock can also\nshow on the main menu."
+	fi
 
 	OUT=$(settings.elf --title "Settings" "$@")
 	AGAIN=0
@@ -182,7 +285,7 @@ opens Tools anyway." "HIDE" "BACK"; then touch "$HIDE_TOOLS"; else AGAIN=1; fi ;
 			deepsleep=Off) touch "$DEEP_SLEEP_OFF" ;;
 			wifi=On)       [ -f "$WOFF" ] && wifi_on ;; # B leaves Settings: reopening it to show the new state needed a second B (Dan, 2026-11-19)
 			wifi=Off)      [ -f "$WTXT" ] && wifi_off ;;
-			OPEN=datetime) clock.elf; AGAIN=1 ;;
+			OPEN=datetime) if [ -n "$BASEOS" ]; then dt_menu; else clock.elf; fi; AGAIN=1 ;;
 			OPEN=optimize) sh "$UV_PAK"; AGAIN=1 ;;
 		esac
 	done
