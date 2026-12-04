@@ -153,7 +153,7 @@ while :; do
 		set -- "$@" wifi "WiFi" "$WIFI_VALUES" "$WIFI_CURRENT" "$WIFI_DESC"
 	fi
 	# same 12/24 h choice as the clock tool and the menu clock (clock.elf keeps it in show_24hour)
-	if [ -f "$USERDATA_PATH/show_24hour" ]; then NOW=$(date '+%H:%M'); else NOW=$(date '+%l:%M %p' | sed 's/^ *//'); fi
+	if [ -f "$USERDATA_PATH/show_24hour" ]; then NOW=$(date '+%H:%M'); else NOW=$(date '+%I:%M %p' | sed 's/^0//'); fi
 	set -- "$@" datetime "Date & Time" "" "$NOW" "Press A to set. The clock can also\nshow on the main menu."
 
 	OUT=$(settings.elf --title "Settings" "$@")
