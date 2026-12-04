@@ -74,6 +74,18 @@ export LOGS_PATH="$USERDATA_PATH/logs"
 if [ -f "$SDCARD_PATH/.system/res/zero-log.sh" ]; then . "$SDCARD_PATH/.system/res/zero-log.sh"
 else zero_rotate_prev_log() { :; }; zero_rotate_prev_log_cmd() { :; }; zero_boot_receipt() { :; }; fi
 export DATETIME_PATH="$SHARED_USERDATA_PATH/datetime.txt"
+# Time zone on BaseOS is BaseOS's own setting (timedatectl: /data/timezone, applied system-wide at every boot),
+# picked in Settings > Date & Time. Nothing exports TZ here, so the menu, games and tools all read that one zone.
+# A "timezone" file (or timezone.txt) at the card root is a SEED, the name tg5040 uses: a zone name such as
+# America/New_York, handed to BaseOS once and then removed so it cannot overrule a later pick in Settings. A name
+# BaseOS rejects stays on the card untouched.
+if [ -n "$BASEOS" ]; then
+	TZ_SEED="$SDCARD_PATH/timezone"
+	[ -f "$TZ_SEED" ] || TZ_SEED="$SDCARD_PATH/timezone.txt"
+	if [ -f "$TZ_SEED" ]; then
+		timedatectl set-timezone "$(head -1 "$TZ_SEED" | tr -d ' \t\r\n')" 2>/dev/null && rm -f "$TZ_SEED"
+	fi
+fi
 
 # plus vs h are near-twins and the board name is how we tell them apart. Resolution order matters:
 #   1. .system/h700/board, written into the payload by the image build. The image is per-device, so
@@ -233,7 +245,9 @@ apply_volume() {
 	_ui=$(cat "$VOL_FILE" 2>/dev/null)
 	case "$_ui" in ''|*[!0-9]*) return 0 ;; esac   # ignore a garbage or partial file
 	[ "$_ui" -gt 20 ] && _ui=20
-	amixer -c 0 sset 'digital volume' $(( _ui * 63 / 20 )) >/dev/null 2>&1   # UI 0-20 -> raw 0-63
+	# The codec by card id, as libmsettings opens it (hw:audiocodec, then hw:0): index 0 is not promised to be it.
+	_ac=audiocodec; [ -e /proc/asound/audiocodec ] || _ac=0
+	amixer -c "$_ac" sset 'digital volume' $(( _ui * 63 / 20 )) >/dev/null 2>&1   # UI 0-20 -> raw 0-63
 }
 apply_volume
 
@@ -345,7 +359,11 @@ _running wifi || _running wifimon || { ( if [ -f "$WIFI_TXT" ] && [ "$(sh "$SYST
 	[ -f "$WIFI_TXT" ] && touch /tmp/stay_awake 2>/dev/null
   fi
   fi
-  echo "net: $(ifconfig wlan0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p') ssh=$(pgrep dropbearmulti >/dev/null && echo up || echo down) awake=$([ -f /tmp/stay_awake ] && echo y || echo n)" >> "$LOG"
+  # The connect above returns before the lease: give it up to 30 s so the line carries the address. "dropbear" also
+  # matches our dropbearmulti; BaseOS's own daemon is plain dropbear, and this read ssh=down with SSH up.
+  _n=0
+  while [ -f "$WIFI_TXT" ] && [ "$_n" -lt 15 ] && ! ifconfig wlan0 2>/dev/null | grep -q "inet addr"; do sleep 2; _n=$((_n + 1)); done
+  echo "net: $(ifconfig wlan0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p') ssh=$(pgrep dropbear >/dev/null && echo up || echo down) awake=$([ -f /tmp/stay_awake ] && echo y || echo n)" >> "$LOG"
 ) &
 	echo $! > /tmp/zero-wifi.pid; }
 
@@ -400,14 +418,15 @@ fi
 # through the DE hardware scaler. VERIFIED on-device 2026-08-26 in both the menu and a running game:
 # no libmali/EGL/GLES mapping, no /dev/mali0 fd. Reading it was pure waste at every boot.
 # BaseOS has no SDL2 of its own: the payload bundles it in $SYSTEM_PATH/lib, so warm those copies there.
-_running readahead || { ( nice -n 19 sh -c '
+_running readahead || { ( LOG="$LOG" nice -n 19 sh -c '
 	sleep 3
-	L=/usr/lib; [ -f /etc/baseos-release ] && L="$SYSTEM_PATH/lib"
+	N=0; L=/usr/lib; [ -f /etc/baseos-release ] && L="$SYSTEM_PATH/lib"
 	for f in "$L/libSDL2-2.0.so.0" "$L/libSDL2_image-2.0.so.0" \
 	         "$L/libSDL2_ttf-2.0.so.0" "$SYSTEM_PATH/bin/minarch.elf" \
 	         "$SYSTEM_PATH/lib/libmsettings.so"; do
-		[ -f "$f" ] && cat "$f" > /dev/null 2>&1
+		[ -f "$f" ] && cat "$f" > /dev/null 2>&1 && N=$((N + 1))
 	done
+	echo "readahead: $N of 5 files warm, SDL from $L" >> "$LOG"
 	R="$SHARED_USERDATA_PATH/.minui/recent.txt"
 	if [ -f "$R" ]; then
 		T=$(sed -n "1p" "$R" | sed -n "s/.*(\([A-Z0-9]*\)).*/\1/p")
@@ -455,6 +474,9 @@ power_off() {
 	done
 	sync
 	if [ -n "$BASEOS" ]; then
+		# PLAT_powerOff blanks fb0 before it exits; again here for a power-off that did not come through it, so the
+		# last frame is not left on the panel while init shuts down.
+		cat /dev/zero > /dev/fb0
 		poweroff
 		sleep 30   # init's shutdown kills this shell long before this ends
 		poweroff -f   # only when init never took the request: a restart beats a menu on a read-only card

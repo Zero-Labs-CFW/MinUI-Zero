@@ -866,6 +866,8 @@ SDL_Surface* PLAT_initVideo(void) {
 				if (nl) *nl = 0;
 			}
 			fclose(f);
+		} else if (getenv("DEVICE")) { // no muOS layer (own rootfs, BaseOS): the board id the launcher exports
+			snprintf(model, sizeof(model), "%s", getenv("DEVICE"));
 		}
 		LOG_info("model: %s\n", model);
 	}
