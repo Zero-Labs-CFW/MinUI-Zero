@@ -16,7 +16,7 @@ _netkill() {
 	case "$(cat "/proc/${_w:-x}/cmdline" 2>/dev/null | tr '\0' ' ')" in *wifi-up.sh*) kill "$_w" 2>/dev/null ;; esac
 	_p=
 	for _c in /proc/[0-9]*/comm; do
-		read -r _n < "$_c" 2>/dev/null || continue
+		{ read -r _n < "$_c"; } 2>/dev/null || continue
 		case "$_n" in wpa_supplicant|udhcpc) _k=${_c#/proc/}; _p="$_p ${_k%/comm}" ;; esac
 	done
 	[ -n "$_p" ] || return 0

@@ -367,7 +367,7 @@ _running wifi || _running wifimon || { ( if [ -f "$WIFI_TXT" ] && [ "$(sh "$SYST
 					# one client: -b left a new one in the background on every retry that got no lease (WiFi audit,
 					# 2026-11-30). By comm: this rootfs has no pidof.
 					for _c in /proc/[0-9]*/comm; do
-						read -r _n < "$_c" 2>/dev/null && [ "$_n" = udhcpc ] && { _k=${_c#/proc/}; kill "${_k%/comm}" 2>/dev/null; }
+						{ read -r _n < "$_c"; } 2>/dev/null && [ "$_n" = udhcpc ] && { _k=${_c#/proc/}; kill "${_k%/comm}" 2>/dev/null; }
 					done
 					udhcpc -i wlan0 -b >> "$LOG" 2>&1 # no -q: stays and renews the lease (Fable review)
 				fi

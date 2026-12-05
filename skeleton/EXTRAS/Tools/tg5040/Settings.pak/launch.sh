@@ -74,7 +74,7 @@ wifi_off() {
 	done
 	# by comm, not pidof: the Anbernic own rootfs has no pidof, so its clients outlived Off (Fable review)
 	for c in /proc/[0-9]*/comm; do
-		read -r n < "$c" 2>/dev/null || continue
+		{ read -r n < "$c"; } 2>/dev/null || continue
 		case "$n" in wpa_supplicant|udhcpc|dhcpcd) p=${c#/proc/}; kill "${p%/comm}" 2>/dev/null ;; esac
 	done
 	ifconfig wlan0 down 2>/dev/null

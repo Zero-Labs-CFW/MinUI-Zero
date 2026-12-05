@@ -23,7 +23,7 @@ before() {
 	elif ! command -v pgrep >/dev/null 2>&1; then
 		# a busybox with no pgrep (BaseOS's applet set is not verified): by comm, as Settings does
 		for c in /proc/[0-9]*/comm; do
-			n=; read -r n < "$c" 2>/dev/null || true
+			n=; { read -r n < "$c"; } 2>/dev/null || true
 			if [ "$n" = wpa_supplicant ]; then wpa_running=1; fi
 		done
 	fi
