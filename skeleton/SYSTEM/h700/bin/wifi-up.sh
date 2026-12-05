@@ -84,5 +84,13 @@ else
 	_netkill
 	wpa_supplicant -B -i wlan0 -c "$_conf" >> "$LOG" 2>&1
 	# udhcpc, not dhcpcd: busybox provides it and it is already in the rootfs. No -q: it stays and renews the lease.
-	udhcpc -i wlan0 -b >> "$LOG" 2>&1 &
+	# After the join, not alongside it: a discover sent before the link is up is lost, and the client then waits
+	# out its 3 s retry timer (Plus, 2026-12-04: three lost discovers, WiFi back 12 s after a wake). Up to 10 s for
+	# operstate "up" (it reads "dormant" until the handshake is done), then the client either way.
+	( _i=0
+	  while [ "$(cat /sys/class/net/wlan0/operstate 2>/dev/null)" != up ] && [ "$_i" -lt 50 ]; do
+		sleep 0.2 2>/dev/null || sleep 1
+		_i=$((_i + 1))
+	  done
+	  exec udhcpc -i wlan0 -b >> "$LOG" 2>&1 ) &
 fi

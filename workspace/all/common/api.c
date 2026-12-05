@@ -571,6 +571,7 @@ FALLBACK_IMPLEMENTATION int PLAT_supportsOverscan(void) { return 0; }
 FALLBACK_IMPLEMENTATION int PLAT_presentWaitsForVsync(void) { return 0; } // unknown: the audio servo assumes audio may pace the loop
 FALLBACK_IMPLEMENTATION void PLAT_setEffectColor(int next_color) { }
 FALLBACK_IMPLEMENTATION void PLAT_setCPUMaxFreq(int khz) { } // platforms without a cpufreq cap: no-op
+FALLBACK_IMPLEMENTATION void PLAT_pinCPUFloor(void) { } // only where the kernel governor cannot climb out of a vblank lock (h700)
 FALLBACK_IMPLEMENTATION int PLAT_supportsUndervolt(void) { return 0; } // undervolt off unless a platform confirms a mechanism
 FALLBACK_IMPLEMENTATION void PLAT_setUndervolt(int millivolts) { } // no-op
 FALLBACK_IMPLEMENTATION void PLAT_setCPUVoltForCeil(int khz) { } // voltage authority: no-op without a calibrated platform

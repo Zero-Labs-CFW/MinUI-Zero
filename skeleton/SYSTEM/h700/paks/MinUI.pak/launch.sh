@@ -247,13 +247,30 @@ apply_volume() {
 	[ "$_ui" -gt 20 ] && _ui=20
 	# The codec by card id, as libmsettings opens it (hw:audiocodec, then hw:0): index 0 is not promised to be it.
 	_ac=audiocodec; [ -e /proc/asound/audiocodec ] || _ac=0
-	amixer -c "$_ac" sset 'digital volume' $(( _ui * 63 / 20 )) >/dev/null 2>&1   # UI 0-20 -> raw 0-63
+	if [ -n "$BASEOS" ]; then
+		# BaseOS pins and locks 'digital volume' while a PCM is open (its asound.conf), so the level is the
+		# lineout stage there, as in libmsettings (VOL_CTL).
+		amixer -c "$_ac" sset 'lineout volume' $(( (_ui * 31 + 10) / 20 )) >/dev/null 2>&1   # UI 0-20 -> raw 0-31
+	else
+		amixer -c "$_ac" sset 'digital volume' $(( _ui * 63 / 20 )) >/dev/null 2>&1   # UI 0-20 -> raw 0-63
+	fi
 }
 apply_volume
 
 # --- the thesis: own the governor. schedutil, and minui/minarch write the ceiling on top -------
 echo schedutil > /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null
 echo "governor: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null)" >> "$LOG"
+# BaseOS: keep the cores out of cpu-sleep-0. That state stops a core's own timer and leans on the sun4i_tick
+# broadcast timer to wake it; on the Plus the wake-up is eventually lost and every timer in the system stops
+# (frozen frame, buzzing audio, "rcu_sched kthread starved" in the kernel log). Measured 2026-12-04: five stalls
+# 5 to 20 min in with the state on (four in Contra, one with no game), none in 55 min with it off. WFI stays.
+# Only measured under BaseOS's kernel, so only applied there.
+if [ -n "$BASEOS" ]; then
+	for _s in /sys/devices/system/cpu/cpu[0-9]*/cpuidle/state[1-9]*; do
+		[ "$(cat "$_s/name" 2>/dev/null)" = cpu-sleep-0 ] && echo 1 > "$_s/disable" 2>/dev/null
+	done
+	echo "cpuidle: cpu-sleep-0 disable $(cat /sys/devices/system/cpu/cpu[0-9]*/cpuidle/state1/disable 2>/dev/null | tr '\n' ' ')" >> "$LOG"
+fi
 # Cap at 1512 MHz, the highest step the Plus/H trees list and our game brackets use. The SP, Pro
 # and 40XX device trees add 1608/1704 MHz steps, and nothing else capped the menu, tools or boot, so
 # those boards could run past verified stock (the no-overclock rule). minarch writes lower ceilings
@@ -270,6 +287,20 @@ done
 # the lowest step: put it there, as NextUI's governor.sh does, so schedutil can idle all the way down.
 [ -n "$BASEOS" ] && [ -n "$_low" ] && echo $_low > /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq 2>/dev/null
 echo $_cap > /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null
+# In-game clock floor (platform.c PLAT_setCPUMaxFreq): the highest step that runs at the lowest step voltage, read
+# from the kernel OPP table, so holding it costs nothing per cycle (the Plus: 480/720/936 MHz all at 900 mV, MEASURED
+# 2026-12-04). Without it schedutil sits at 480-720 under a vblank-locked game and never climbs out of 30 fps.
+# No table (debugfs not mounted) = no floor exported, and the platform leaves scaling_min_freq alone.
+_v0=$(cat /sys/kernel/debug/opp/cpu0/opp:${_low}000/u_volt_target 2>/dev/null)
+if [ -n "$BASEOS" ] && [ -n "$_v0" ]; then
+	_free=$_low
+	for _f in $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_frequencies 2>/dev/null); do
+		case "$_f" in ''|*[!0-9]*) continue ;; esac
+		[ "$_f" -gt "$_free" ] && [ "$_f" -le "$_cap" ] && [ "$(cat /sys/kernel/debug/opp/cpu0/opp:${_f}000/u_volt_target 2>/dev/null)" = "$_v0" ] && _free=$_f
+	done
+	export ZERO_GAME_FLOOR=$_free
+	echo "game clock floor: $_free kHz at $_v0 uV" >> "$LOG"
+fi
 echo "cpu ceiling: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null) of $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_frequencies 2>/dev/null)" >> "$LOG"
 # Same rule for the GPU: 648 MHz, the Plus tree's top. The H/Pro/SP/40XX trees add 756 MHz at 1.000 V
 # (stock tops at 696). Mirrors minui-frontend.sh (2026-09-28).
@@ -314,12 +345,18 @@ _running wifi || _running wifimon || { ( if [ -f "$WIFI_TXT" ] && [ "$(sh "$SYST
 		  while : ; do
 			sleep 45
 			[ -f "$WIFI_TXT" ] || continue
-			if ifconfig wlan0 2>/dev/null | grep -q "inet addr"; then _down=0; continue; fi
+			# Online = carrier AND an address. The address alone stays on wlan0 after `ifconfig wlan0 down` (seen on
+			# the Plus 2026-12-04: radio down, no supplicant, "inet addr" still listed), so this never retried.
+			if [ "$(cat /sys/class/net/wlan0/operstate 2>/dev/null)" = up ] && ifconfig wlan0 2>/dev/null | grep -q "inet addr"; then _down=0; continue; fi
 			_down=$((_down + 1))
 			if [ "$_down" -ge 2 ]; then
 				echo "wifi monitor: offline, retrying" >> "$LOG"
 				if [ -x /opt/muos/script/system/network.sh ]; then
 					/opt/muos/script/system/network.sh connect >> "$LOG" 2>&1
+				elif ! pgrep wpa_supplicant >/dev/null 2>&1; then
+					# no supplicant at all (a sleep teardown whose wake bring-up did not run): a new lease cannot
+					# help, so the whole bring-up again. It kills any leftover client itself.
+					sh "$SYSTEM_PATH/bin/wifi-up.sh" start
 				else
 					# one client: -b left a new one in the background on every retry that got no lease (WiFi audit,
 					# 2026-11-30). By comm: this rootfs has no pidof.
@@ -561,6 +598,10 @@ while : ; do
 		zero_rotate_prev_log_cmd "$CMD" # previous game log (functions above)
 		sh -c "$CMD"
 		echo "game exited rc=$?" >> "$LOG"
+		# the game left its last ceiling behind (as low as the floor): the menu gets the full range back
+		echo $_cap > /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null
+		# the game raised the clock floor (ZERO_GAME_FLOOR): the menu idles at the lowest step
+		[ -n "$BASEOS" ] && [ -n "$_low" ] && echo $_low > /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq 2>/dev/null
 		apply_volume   # ...nor back into the menu if the game was killed while muted
 		[ -f /tmp/poweroff ] && { echo "poweroff requested (in-game)" >> "$LOG"; power_off; }
 		echo "$(date +'%F %T')" > "$DATETIME_PATH"

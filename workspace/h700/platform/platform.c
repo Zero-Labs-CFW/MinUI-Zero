@@ -1052,6 +1052,13 @@ void PLAT_vsync(int remaining) {
 
 // Integer scaling + centering, the MMP pattern exactly: minarch computes the scale and dst rect;
 // the platform honors both. (v0 ignored them — the first game ran 1:1 in the corner.)
+// The fbdev present copies the surface to the page pixel for pixel: nothing downstream scales it, and a surface
+// larger than the panel is cut off (fb_blit565). MEASURED 2026-12-04 on the Plus (BaseOS, ZERO_H700_FB): NES at
+// Aspect rendered 784x672 and the panel showed its top left 640x480, so the title sat a third off screen. The DE
+// layer scales any surface to the panel, which is what the oversized integer surfaces were built for. minarch
+// asks this to pick the final-size geometry instead.
+int PLAT_presentIsUnscaled(void) { return !vid.use_disp; }
+
 scaler_t PLAT_getScaler(GFX_Renderer* renderer) {
 	// _c16 (portable C), never _n16: those are hand-written ARM 32-bit assembly and this is aarch64.
 	scaler_t effect = NULL;
@@ -1064,6 +1071,7 @@ scaler_t PLAT_getScaler(GFX_Renderer* renderer) {
 		case EFFECT_GRID25: effect = scaler_effect(renderer->scale, 1, 2); break;
 	}
 	if (effect) return effect;
+	if (renderer->scale < 0) return scaler_fit(); // final-size surface, no effect: the fbdev present (PLAT_presentIsUnscaled)
 	switch (renderer->scale) {
 		case 6:  return scale6x6_c16;
 		case 5:  return scale5x5_c16;
@@ -1549,6 +1557,7 @@ void PLAT_powerOff(void) {
 // stock muOS we must not fight the host. Cached: the marker does not change within a run.
 // DEVICE_SWITCH (disp_open) stays on the /opt/minui-zero marker alone: BaseOS owns the display config.
 #define MAXFREQ_PATH "/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
+#define MINFREQ_PATH "/sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq"
 static int zero_owns_os(void) {
 	static int owns = -1;
 	if (owns < 0) owns = exists("/opt/minui-zero") || exists("/etc/baseos-release");
@@ -1561,18 +1570,44 @@ void PLAT_setCPUSpeed(int speed) {
 	if (!zero_owns_os()) LOG_info("PLAT_setCPUSpeed(%d) — guest mode, not applied\n", speed);
 }
 
+// THE CLOCK FLOOR (scaling_min_freq). A ceiling alone is not enough here: the present is locked to vblank, so a
+// frame that runs past 16.7 ms halves the rate to 30 fps, the CPU then looks about half idle, and schedutil never
+// ramps back out. MEASURED 2026-12-04 on the Plus (BaseOS), Super Metroid at Aspect + Grid: ceiling 1512 MHz, live
+// clock 480-720, 29.6 fps and 63 underruns/s for good; with the floor at 936 it holds 59.2 with none. Two floors:
+//   - ZERO_GAME_FLOOR (MinUI.pak/launch.sh): the highest step at the lowest voltage, so it costs nothing per cycle.
+//     The ceiling never goes under it: a ceiling below the floor IS the trap.
+//   - the pin (PLAT_pinCPUFloor, called on a slip): from then on the floor follows the ceiling for the rest of the
+//     game, so the closed loop steps the real clock instead of whatever schedutil picked under it. Without it a
+//     slip at the base floor raises a ceiling nothing climbs to.
+static int cpu_req_khz = -1;  // the ceiling the governor asked for
+static int cpu_floor_pin = 0;
+static void cpu_apply(void) {
+	static int game_floor = -1;
+	if (game_floor < 0) { const char* e = getenv("ZERO_GAME_FLOOR"); game_floor = e ? atoi(e) : 0; }
+	int ceil_khz = cpu_req_khz < game_floor ? game_floor : cpu_req_khz;
+	int floor_khz = cpu_floor_pin ? ceil_khz : game_floor;
+	// the kernel refuses a floor above the current ceiling (and a ceiling under the current floor), so the floor
+	// goes in on both sides of the ceiling write: one of the two orders always lands
+	if (floor_khz > 0) putInt(MINFREQ_PATH, floor_khz);
+	putInt(MAXFREQ_PATH, ceil_khz);
+	if (floor_khz > 0) putInt(MINFREQ_PATH, floor_khz);
+	LOG_info("PLAT_setCPUMaxFreq: %d kHz -> scaling_max_freq %d, floor %d%s\n", cpu_req_khz, ceil_khz, floor_khz, cpu_floor_pin ? " (pinned)" : "");
+}
+
 void PLAT_setCPUMaxFreq(int khz) {
 	// THE THESIS, now real on our own OS: set the schedutil ceiling (scaling_max_freq); the
 	// kernel governor picks beneath it. As a guest we only log. Re-asserted ~1/s, so log on
 	// change only (thousands of identical lines otherwise).
-	static int last_khz = -1;
-	if (khz == last_khz) return;
-	last_khz = khz;
-	if (zero_owns_os()) {
-		putInt(MAXFREQ_PATH, khz);
-		LOG_info("PLAT_setCPUMaxFreq: %d kHz -> scaling_max_freq\n", khz);
-	}
+	if (khz == cpu_req_khz) return;
+	cpu_req_khz = khz;
+	if (zero_owns_os()) cpu_apply();
 	else LOG_info("PLAT_setCPUMaxFreq: %d kHz — guest mode, not applied\n", khz);
+}
+
+void PLAT_pinCPUFloor(void) {
+	if (cpu_floor_pin || cpu_req_khz <= 0 || !zero_owns_os()) return;
+	cpu_floor_pin = 1;
+	cpu_apply();
 }
 
 // RG40XX H/V: the motor moved to pwm3 (PI13, muxed by the pwm3 DT node). Every board runs the RG35XX PLUS
