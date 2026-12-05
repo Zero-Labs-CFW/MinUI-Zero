@@ -149,6 +149,8 @@ SDL_Surface* GFX_init(int mode) {
 	PLAT_initLid();
 	
 	gfx.screen = PLAT_initVideo();
+	// miyoomini returns NULL when its video memory cannot be allocated; exit instead of dereferencing it below
+	if (!gfx.screen) { LOG_error("GFX_init: no screen surface, exiting\n"); exit(1); }
 	gfx.vsync = VSYNC_STRICT;
 	gfx.mode = mode;
 	
