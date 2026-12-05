@@ -254,6 +254,12 @@ SDL_Surface* GFX_init(int mode) {
 	
 	return gfx.screen;
 }
+// A platform may free the surface and hand back a new one (miyoomini does on every resize). gfx.screen
+// has to follow, or PWR_sleep clears a freed surface: sleeping in a game crashed minarch on the Miyoo.
+SDL_Surface* GFX_resize(int w, int h, int pitch) {
+	gfx.screen = PLAT_resizeVideo(w,h,pitch);
+	return gfx.screen;
+}
 void GFX_quit(void) {
 	TTF_CloseFont(font.large);
 	TTF_CloseFont(font.medium);
