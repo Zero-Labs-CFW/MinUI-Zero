@@ -370,16 +370,16 @@ muos_pause() {
 	# without home WiFi runs the whole bring-up again, on the radio the hotspot is using (the Plus, 2026-12-04: a
 	# station supplicant back on wlan0 60 s into hosting). Its pid is in /tmp/zero-wifimon.pid; freeze it the same way.
 	_wm=$(cat /tmp/zero-wifimon.pid 2>/dev/null)
-	case "$(tr '\0' ' ' < "/proc/${_wm:-x}/cmdline" 2>/dev/null)" in *launch.sh*)
+	case "$(cat "/proc/${_wm:-x}/cmdline" 2>/dev/null | tr '\0' ' ')" in *launch.sh*)
 		kill -STOP "$_wm" 2>/dev/null && printf '%s\n' "$_wm" >> "$MUOS_MON"
 		# ...and a bring-up it had already started keeps going while its parent is frozen: end it, and its DHCP waiter
 		for _s in /proc/[0-9]*/stat; do
 			[ "$(awk '{print $4}' "$_s" 2>/dev/null)" = "$_wm" ] || continue
 			_c=${_s#/proc/}; _c=${_c%/stat}
-			case "$(tr '\0' ' ' < "/proc/$_c/cmdline" 2>/dev/null)" in *wifi-up.sh*) kill "$_c" 2>/dev/null ;; esac
+			case "$(cat "/proc/$_c/cmdline" 2>/dev/null | tr '\0' ' ')" in *wifi-up.sh*) kill "$_c" 2>/dev/null ;; esac
 		done
 		_c=$(cat /tmp/zero-dhcpwait.pid 2>/dev/null)
-		case "$(tr '\0' ' ' < "/proc/${_c:-x}/cmdline" 2>/dev/null)" in *wifi-up.sh*) kill "$_c" 2>/dev/null ;; esac ;;
+		case "$(cat "/proc/${_c:-x}/cmdline" 2>/dev/null | tr '\0' ' ')" in *wifi-up.sh*) kill "$_c" 2>/dev/null ;; esac ;;
 	esac
 	[ -x /opt/muos/script/system/network.sh ] || return 0
 	pidof keepalive.sh >/dev/null 2>&1 && : > "$MUOS_KA"
@@ -416,7 +416,7 @@ save_home_wifi() {
 	# -c /etc/wifi/wpa_supplicant.conf -O /etc/wifi/sockets") so restore relaunches it exactly, -O and all.
 	line=""
 	for p in $(pidof wpa_supplicant 2>/dev/null); do
-		line=$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null)
+		line=$(cat "/proc/$p/cmdline" 2>/dev/null | tr '\0' ' ')
 		case "$line" in *"-i$STA_IF"*|*"-i $STA_IF"*) break ;; esac
 		line=""
 	done
