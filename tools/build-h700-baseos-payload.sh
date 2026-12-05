@@ -40,7 +40,8 @@ fi
 rm -rf "$OUT"; mkdir -p "$STAGE" "$REPO/releases"
 mkdir -p "$STAGE/System" "$STAGE/.system/h700/bin" "$STAGE/.system/h700/lib" "$STAGE/.system/h700/cores" \
          "$STAGE/.system/res" "$STAGE/.userdata/h700/logs" "$STAGE/.userdata/shared/.minui" \
-         "$STAGE/Saves" "$STAGE/Bios" \
+         "$STAGE/Saves" \
+         "$STAGE/Bios/FC" "$STAGE/Bios/GB" "$STAGE/Bios/GBA" "$STAGE/Bios/GBC" "$STAGE/Bios/MD" "$STAGE/Bios/PS" "$STAGE/Bios/SFC" \
          "$STAGE/Roms/1) Game Boy Color (GBC)" \
          "$STAGE/Roms/2) Game Boy Advance (GBA)" \
          "$STAGE/Roms/3) Nintendo (FC)" \
@@ -53,10 +54,6 @@ cp "$REPO/workspace/all/minarch/build/h700/minarch.elf" "$STAGE/.system/h700/bin
 for _h in confirm say settings clock status; do
 	cp "$REPO/workspace/all/$_h/build/h700/$_h.elf" "$STAGE/.system/h700/bin/" 2>/dev/null || \
 		{ echo "ERROR: $_h.elf missing for h700, run 'make h700-build' first"; exit 1; }
-done
-for _t in nightlayer bootclock; do
-	cp "$REPO/workspace/h700/tools/build/$_t" "$STAGE/.system/h700/bin/" || \
-		{ echo "ERROR: $_t missing for h700, run 'make h700-build' first"; exit 1; }
 done
 cp "$REPO/workspace/h700/libmsettings/libmsettings.so" "$STAGE/.system/h700/lib/"
 if [ -f "$ASSETS/sdl2_ttf/libSDL2_ttf-2.0.so.0" ]; then
@@ -91,6 +88,7 @@ if [ -d "$REPO/skeleton/EXTRAS/Tools/h700" ]; then
 	if [ -d "$FT" ]; then
 		sh "$REPO/tools/h700-check-ft-bins.sh" "$REPO" || exit 1
 		for _f in busybox dufs; do cp "$REPO/workspace/tg5040/other/$_f/$_f" "$FT/"; done
+		FT_BUSYBOX=1
 	fi
 fi
 
@@ -98,14 +96,18 @@ fi
 MISSING=""
 for _pak in "$STAGE"/.system/h700/paks/Emus/*.pak; do
 	[ -d "$_pak" ] || continue
-	_core=$(grep -oE "[a-z0-9_]+_libretro\.so" "$_pak/launch.sh" 2>/dev/null | head -1)
-	[ -n "$_core" ] || continue
+	_core=$(sed -n "s/^EMU_EXE=//p" "$_pak/launch.sh" 2>/dev/null | head -1)
+	[ -n "$_core" ] || { MISSING="$MISSING $(basename "$_pak" .pak):no-EMU_EXE"; continue; }
+	_core="${_core}_libretro.so"
 	[ -f "$STAGE/.system/h700/cores/$_core" ] || MISSING="$MISSING $(basename "$_pak" .pak):$_core"
 done
 [ -z "$MISSING" ] || { echo "ERROR: paks without a core:$MISSING (build the cores: make tg5040)"; exit 1; }
 sh "$REPO/workspace/all/cores/check-payload.sh" "$STAGE/.system/h700" h700
 
-printf 'MinUI Zero (%s)\n%s\n' "$VERSION" "$(cd "$REPO" && git rev-parse --short HEAD)" > "$STAGE/.system/version.txt"
+# -dirty: the zip holds edits the recorded commit does not
+_rev=$(cd "$REPO" && git rev-parse --short HEAD)
+[ -z "$(cd "$REPO" && git status --porcelain 2>/dev/null)" ] || _rev="$_rev-dirty"
+printf 'MinUI Zero (%s)\n%s\n' "$VERSION" "$_rev" > "$STAGE/.system/version.txt"
 mkdir -p "$STAGE/.system/LICENSES"
 cp "$REPO/LICENSE.md" "$REPO/THIRD_PARTY_NOTICES.md" "$STAGE/.system/LICENSES/"
 # the bundled libraries' texts, written next to each build by its build.sh
@@ -113,12 +115,28 @@ for _d in "$ASSETS"/sdl2_ttf/LICENSES/* "$ASSETS"/baseos-libs/LICENSES/*; do
 	[ -d "$_d" ] && cp -R "$_d" "$STAGE/.system/LICENSES/"
 done
 # the cores are the tg5040 builds, so their license texts come from there (the makefile's package loop, for h700)
+# A worktree has the built cores (output/) but not their sources: take the texts from the main checkout then.
+CORES_SRC="${CORES_SRC:-$REPO/workspace/tg5040/cores/src}"
+if [ ! -d "$CORES_SRC" ]; then
+	_main=$(cd "$REPO" && git worktree list --porcelain 2>/dev/null | sed -n "1s/^worktree //p")
+	[ -d "$_main/workspace/tg5040/cores/src" ] && CORES_SRC="$_main/workspace/tg5040/cores/src"
+fi
+[ -n "${LICENSE_CORES:-}" ] || echo "WARNING: LICENSE_CORES is empty (run through make h700-baseos-payload); no core license texts in this zip"
+NOLIC=""
 for _n in ${LICENSE_CORES:-}; do
+	_got=
 	for _f in COPYING Copying COPYING.LIB copyright COPYRIGHT LICENSE LICENSE.MD LICENSE.md LICENSE.txt; do
-		_s="$REPO/workspace/tg5040/cores/src/$_n/$_f"
-		if [ -f "$_s" ]; then mkdir -p "$STAGE/.system/LICENSES/$_n"; cp "$_s" "$STAGE/.system/LICENSES/$_n/"; fi
+		_s="$CORES_SRC/$_n/$_f"
+		if [ -f "$_s" ]; then mkdir -p "$STAGE/.system/LICENSES/$_n"; cp "$_s" "$STAGE/.system/LICENSES/$_n/"; _got=1; fi
 	done
+	[ -n "$_got" ] || NOLIC="$NOLIC $_n"
 done
+[ -z "$NOLIC" ] || { echo "ERROR: no license text for:$NOLIC (looked in $CORES_SRC; set CORES_SRC)"; exit 1; }
+# File Transfer ships busybox (GPL-2.0): its text goes with it
+if [ -n "${FT_BUSYBOX:-}" ]; then
+	mkdir -p "$STAGE/.system/LICENSES/busybox"
+	cp "$REPO/workspace/tg5040/other/busybox/LICENSE" "$STAGE/.system/LICENSES/busybox/" || exit 1
+fi
 printf 'Corresponding source\n====================\nMinUI Zero source: https://github.com/Zero-Labs-CFW/MinUI-Zero\nThe exact MinUI Zero commit is recorded in .system/version.txt. Emulator cores are built from the upstream\nrepositories and exact commits pinned in workspace/tg5040/cores/makefile at that commit; local modifications ship\nas patches in workspace/tg5040/cores/patches/. Each core binary remains under its own license (texts in this folder).\n' > "$STAGE/.system/LICENSES/SOURCES.txt"
 printf '# WiFi: one network per line as SSID:password (# comments ignored). Example:\n# MyNetwork:mypassword\n' > "$STAGE/wifi.txt.example"
 touch "$STAGE/.metadata_never_index"

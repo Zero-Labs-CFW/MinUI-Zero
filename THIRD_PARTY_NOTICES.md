@@ -75,6 +75,26 @@ The base release zip ships three prebuilt third-party programs alongside the emu
   carries no license file (OpenDingux-scene lineage, original by Mia); provenance and
   corresponding source are recorded here and in `LICENSES/SOURCES.txt`.
 
+## Shipped third-party binaries: Anbernic (BaseOS) zip
+The Anbernic zip adds these prebuilt programs to the emulator cores and the libraries listed under `LICENSES/`:
+
+- **BusyBox 1.36.1** (`Tools/h700/File Transfer.pak/busybox`): the FTP server behind File Transfer. Built from
+  BusyBox @ `1a64f6a20aaf6ea4dbba68bbfa8cc1ab7e5c57c4` (cloned, hash-verified and built by `workspace/tg5040/makefile`)
+  with one local patch (`workspace/tg5040/other/patches/busybox-ftpd.patch`: a one-time login code) and an
+  applet-only config beside it. GPL-2.0; the license text ships in `LICENSES/busybox/`.
+- **dufs 0.46.0** (`Tools/h700/File Transfer.pak/dufs`): the browser file server behind File Transfer. The upstream
+  aarch64 musl release binary of `sigoden/dufs`, unmodified, pinned by version and hash in
+  `workspace/tg5040/makefile`. Apache-2.0 (or MIT, at your option).
+- **hostapd 2.6** (`.system/h700/bin/hostapd`) and **libnl-tiny** (`.system/h700/lib/libnl-tiny.so`): the Device Sync
+  hotspot. Prebuilt aarch64 binaries carried unmodified since Device Sync was added (commit `17da23ad`); this
+  tree does not record where they were built. hostapd is BSD-3-Clause (copyright 2002-2016 Jouni Malinen and
+  contributors); libnl-tiny is LGPL-2.1 (the OpenWrt cut of libnl).
+- **darkhttpd 1.16** (`.system/h700/bin/darkhttpd`): the Device Sync file server. Built from
+  `workspace/tg5040/other/darkhttpd/darkhttpd.c`, whose header carries the ISC license text
+  (copyright 2003-2024 Emil Mikulic).
+- **BusyBox udhcpd** (`.system/h700/bin/udhcpd`): the Device Sync hotspot's DHCP server, a single-applet BusyBox
+  build (`workspace/h700/udhcpd/build.sh`). GPL-2.0, same text as above.
+
 ## BPreplay (modified: BPreplay Zero)
 
 `skeleton/SYSTEM/res/BPreplayBold-unhinted.otf` is BPreplay Bold, (c) 2004 Magenta, 2008 George Triantafyllakos, released under the SIL Open Font License 1.1. MinUI Zero adds one glyph (U+2605, a solid star) with `tools/add-star-glyph.py` and renames the family to "BPreplay Zero" as the OFL asks of modified versions.
