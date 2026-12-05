@@ -626,6 +626,7 @@ teardown(){ [ -n "${BPID:-}" ] && { kill "$BPID" 2>/dev/null; wait "$BPID" 2>/de
 # Dev cards run a net-keeper that bounces wlan0 when the gateway is unreachable for 60 s; our join
 # removes the gateway on purpose. This flag tells it to stand down until teardown clears it.
 BUSY=/tmp/dsync-radio-busy
+export DSYNC_OWNER=$$   # sync-net.sh muos_resume: only the run that owns the busy marker thaws the monitors
 if [ "${DSYNC_LIB:-0}" != 1 ]; then
 printf '%s\n' "$$" > "$BUSY"
 # A signal trap RETURNS into the script unless it exits, so `trap teardown TERM` used to tear the radio

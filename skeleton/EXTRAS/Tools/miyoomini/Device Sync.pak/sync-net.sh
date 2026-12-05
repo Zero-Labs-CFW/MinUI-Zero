@@ -370,7 +370,17 @@ muos_pause() {
 	# without home WiFi runs the whole bring-up again, on the radio the hotspot is using (the Plus, 2026-12-04: a
 	# station supplicant back on wlan0 60 s into hosting). Its pid is in /tmp/zero-wifimon.pid; freeze it the same way.
 	_wm=$(cat /tmp/zero-wifimon.pid 2>/dev/null)
-	case "$(tr '\0' ' ' < "/proc/${_wm:-x}/cmdline" 2>/dev/null)" in *launch.sh*) kill -STOP "$_wm" 2>/dev/null && printf '%s\n' "$_wm" >> "$MUOS_MON" ;; esac
+	case "$(tr '\0' ' ' < "/proc/${_wm:-x}/cmdline" 2>/dev/null)" in *launch.sh*)
+		kill -STOP "$_wm" 2>/dev/null && printf '%s\n' "$_wm" >> "$MUOS_MON"
+		# ...and a bring-up it had already started keeps going while its parent is frozen: end it, and its DHCP waiter
+		for _s in /proc/[0-9]*/stat; do
+			[ "$(awk '{print $4}' "$_s" 2>/dev/null)" = "$_wm" ] || continue
+			_c=${_s#/proc/}; _c=${_c%/stat}
+			case "$(tr '\0' ' ' < "/proc/$_c/cmdline" 2>/dev/null)" in *wifi-up.sh*) kill "$_c" 2>/dev/null ;; esac
+		done
+		_c=$(cat /tmp/zero-dhcpwait.pid 2>/dev/null)
+		case "$(tr '\0' ' ' < "/proc/${_c:-x}/cmdline" 2>/dev/null)" in *wifi-up.sh*) kill "$_c" 2>/dev/null ;; esac ;;
+	esac
 	[ -x /opt/muos/script/system/network.sh ] || return 0
 	pidof keepalive.sh >/dev/null 2>&1 && : > "$MUOS_KA"
 	killall -9 keepalive.sh 2>/dev/null
@@ -382,6 +392,10 @@ muos_pause() {
 	done
 }
 muos_resume() {
+	# A NEWER run owns the radio (the busy marker names a live pid that is not the run we came from): its monitors
+	# are its to thaw. A background restore-wifi from the previous run used to thaw them under a hosting hotspot.
+	_b=$(cat /tmp/dsync-radio-busy 2>/dev/null)
+	if [ -n "$_b" ] && [ "$_b" != "${DSYNC_OWNER:-}" ] && kill -0 "$_b" 2>/dev/null; then return 0; fi
 	for pp in $(cat "$MUOS_MON" 2>/dev/null); do kill -CONT "$pp" 2>/dev/null; done; rm -f "$MUOS_MON"
 	[ -x /opt/muos/script/system/network.sh ] || return 0
 	[ -f "$MUOS_KA" ] || return 0
@@ -448,7 +462,9 @@ restore_wifi() { # bring STA_IF back onto the saved home network
 	# No saved config means we never changed the radio -- so do NOT restart wpa_supplicant with a
 	# guessed conf. Doing exactly that (fallback /etc/wifi/wpa_supplicant.conf) knocked a Brick off its
 	# home WiFi when a run was aborted before join (2026-09-05).
-	line=$(cat "$HOME_CONF_FLAG" 2>/dev/null); [ -n "$line" ] || return 0
+	# ...but still thaw: an earlier run that paused the monitors stands down in muos_resume while this run is
+	# alive, so a run that never touched the radio is the one left to let them go.
+	line=$(cat "$HOME_CONF_FLAG" 2>/dev/null); [ -n "$line" ] || { muos_resume; return 0; }
 	rm -f "$HOME_CONF_FLAG"
 	kill_named wpa_supplicant
 	# a single-radio host (Miyoo/Anbernic) took STA_IF DOWN to free the radio for wlan1; bring it back up

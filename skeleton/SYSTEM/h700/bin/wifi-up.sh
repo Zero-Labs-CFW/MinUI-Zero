@@ -10,6 +10,10 @@
 # socket (BaseOS systemctl stop_supplicant waits for the same reason). TERM, up to about 2 s, then KILL.
 # By comm: this rootfs has no pidof. udhcpc too, which the suspend teardown used to leave running.
 _netkill() {
+	# the last start's DHCP waiter first: until the link is up it is a subshell of this script, not a udhcpc, and
+	# would start a client on a radio that was just stopped
+	_w=$(cat /tmp/zero-dhcpwait.pid 2>/dev/null)
+	case "$(tr '\0' ' ' < "/proc/${_w:-x}/cmdline" 2>/dev/null)" in *wifi-up.sh*) kill "$_w" 2>/dev/null ;; esac
 	_p=
 	for _c in /proc/[0-9]*/comm; do
 		read -r _n < "$_c" 2>/dev/null || continue
@@ -93,4 +97,5 @@ else
 		_i=$((_i + 1))
 	  done
 	  exec udhcpc -i wlan0 -b >> "$LOG" 2>&1 ) &
+	echo $! > /tmp/zero-dhcpwait.pid
 fi
