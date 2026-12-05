@@ -94,8 +94,9 @@ build_export() { # <cardroot> <servedir> <scope-relpath>...  |  <cardroot> <serv
 serve() { # <servedir> <port> : HTTP server, backgrounded, pid tracked so we never killall a system httpd
 	# Two servers because not every firmware has one: TrimUI and Miyoo ship busybox with the httpd
 	# applet, the Anbernic's busybox does not have it compiled in at all (checked against the muOS
-	# rootfs we build h700 from), so we ship muOS's own darkhttpd in .system/h700/bin -- the same
-	# borrow-from-the-vendor move as the TrimUI hostapd sitting next to it. True sync is bidirectional,
+	# rootfs we build h700 from), so we ship darkhttpd in .system/h700/bin. Since 2026-12-04 that is the
+	# same STATIC build tg5040 ships: muOS's own binary wants glibc 2.38 and would not start on BaseOS
+	# (the Plus, BaseOS 1.5.4), which left the Anbernic receive-only. True sync is bidirectional,
 	# so BOTH devices must be able to serve; a device that cannot is receive-only.
 	# Started in the FOREGROUND with & either way, so $! is the server itself and stop_serve can kill
 	# it (darkhttpd --daemon would fork and orphan the pid). Both log one line per request to the same
@@ -199,7 +200,10 @@ max_leases 8
 lease_file /tmp/dsync-udhcpd.leases
 EOC
   : > /tmp/dsync-udhcpd.leases
-  udhcpd /tmp/dsync-udhcpd.conf 2>/dev/null
+  # BaseOS (Anbernic) has no DHCP server of its own (busybox udhcpc only, no dnsmasq, 2026-12-04), so the
+  # payload ships one beside hostapd (workspace/h700/udhcpd). Everywhere else the system one is on PATH.
+  UDHCPD=$(command -v udhcpd || echo "${SYSTEM_PATH:-/mnt/SDCARD/.system/h700}/bin/udhcpd")
+  "$UDHCPD" /tmp/dsync-udhcpd.conf 2>/dev/null
 }
 _ap_wpa_start() { # host the AP via wpa_supplicant's own AP mode (mode=2): the no-hostapd path AND the
   # fallback when hostapd will not beacon on a single-radio Realtek part (8188fu).
@@ -362,6 +366,11 @@ HOME_CONF_FLAG=/tmp/dsync-home-conf
 MUOS_MON=/tmp/dsync-muos-monitor
 MUOS_KA=/tmp/dsync-muos-keepalive
 muos_pause() {
+	# The bare layer (BaseOS) has the same fight with one keeper: MinUI.pak's reconnect monitor, which after 90 s
+	# without home WiFi runs the whole bring-up again, on the radio the hotspot is using (the Plus, 2026-12-04: a
+	# station supplicant back on wlan0 60 s into hosting). Its pid is in /tmp/zero-wifimon.pid; freeze it the same way.
+	_wm=$(cat /tmp/zero-wifimon.pid 2>/dev/null)
+	case "$(tr '\0' ' ' < "/proc/${_wm:-x}/cmdline" 2>/dev/null)" in *launch.sh*) kill -STOP "$_wm" 2>/dev/null && printf '%s\n' "$_wm" >> "$MUOS_MON" ;; esac
 	[ -x /opt/muos/script/system/network.sh ] || return 0
 	pidof keepalive.sh >/dev/null 2>&1 && : > "$MUOS_KA"
 	killall -9 keepalive.sh 2>/dev/null
@@ -373,8 +382,8 @@ muos_pause() {
 	done
 }
 muos_resume() {
-	[ -x /opt/muos/script/system/network.sh ] || return 0
 	for pp in $(cat "$MUOS_MON" 2>/dev/null); do kill -CONT "$pp" 2>/dev/null; done; rm -f "$MUOS_MON"
+	[ -x /opt/muos/script/system/network.sh ] || return 0
 	[ -f "$MUOS_KA" ] || return 0
 	rm -f "$MUOS_KA"
 	pidof keepalive.sh >/dev/null 2>&1 || [ ! -x /opt/muos/script/web/keepalive.sh ] || (/opt/muos/script/web/keepalive.sh >/dev/null 2>&1 </dev/null &)
