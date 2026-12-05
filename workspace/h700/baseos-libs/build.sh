@@ -45,7 +45,24 @@ step() { # name, then the configure arguments
 	./configure $H "$@" >/tmp/$_n.cfg.log 2>&1 || { tail -30 /tmp/$_n.cfg.log; exit 1; }
 	make -j8 >/tmp/$_n.make.log 2>&1 && make install >>/tmp/$_n.make.log 2>&1 || { tail -30 /tmp/$_n.make.log; exit 1; }
 }
-step SDL2-2.28.5 --enable-video --enable-video-dummy --disable-video-x11 --disable-video-wayland --disable-video-kmsdrm \
+# The old ALSA API, MEASURED 2026-12-03 on the Plus (every game buzzed). The BaseOS libasound (1.2.6.1) is symbol-versioned
+# and the one in this toolchain (1.1.4.1) is not, so a library linked here asks for plain snd_pcm_hw_params_set_rate_near and
+# the device binds that to the oldest version, ALSA_0.9: the pre-2002 call that takes the rate by VALUE. SDL passes a
+# pointer, the codec opened at its maximum (192000 Hz, period 4096) while SDL reported 48000, and everything played
+# four times too fast into a buffer of 43 ms. The 65 calls that have an old version each have a __ alias that is the
+# current one in both libraries, versioned or not, so SDL is compiled against those; the check below fails the build
+# if any library still asks for a plain name.
+ALSA_OLD="hw_params_get_access hw_params_get_format hw_params_get_subformat"
+for _q in channels rate period_time period_size periods buffer_time buffer_size tick_time; do
+	ALSA_OLD="$ALSA_OLD hw_params_get_$_q hw_params_get_${_q}_min hw_params_get_${_q}_max"
+	ALSA_OLD="$ALSA_OLD hw_params_set_${_q}_near hw_params_set_${_q}_first hw_params_set_${_q}_last"
+done
+for _q in access format subformat; do ALSA_OLD="$ALSA_OLD hw_params_set_${_q}_first hw_params_set_${_q}_last"; done
+for _q in avail_min silence_size silence_threshold sleep_min start_threshold stop_threshold tstamp_mode xfer_align; do
+	ALSA_OLD="$ALSA_OLD sw_params_get_$_q"
+done
+ALSA_NEW=""; for _q in $ALSA_OLD; do ALSA_NEW="$ALSA_NEW -Dsnd_pcm_$_q=__snd_pcm_$_q"; done
+CFLAGS="$CFLAGS $ALSA_NEW" step SDL2-2.28.5 --enable-video --enable-video-dummy --disable-video-x11 --disable-video-wayland --disable-video-kmsdrm \
 	--disable-video-rpi --disable-video-vivante --disable-video-directfb --disable-video-offscreen --disable-video-opengl \
 	--disable-video-opengles --disable-video-opengles1 --disable-video-opengles2 --disable-video-vulkan \
 	--enable-alsa --disable-alsa-shared --disable-oss --disable-jack --disable-esd --disable-pipewire --disable-pulseaudio \
@@ -69,7 +86,14 @@ for _l in /w/lib.part/*; do
 	_bad=$(${T}readelf -d $_l | grep NEEDED | sed "s/.*\[\(.*\)\]/\1/" | grep -v -E "^($OK)\.so\.[0-9]+$" || true)
 	[ -z "$_bad" ] || { rm -rf /w/lib.part; echo "ERROR: $(basename $_l) needs $_bad"; exit 1; }
 done
-rm -rf /w/lib; mv /w/lib.part /w/lib   # the cache only ever holds a set that passed the check
+# and none asks for an ALSA call by a name that has an old version (see ALSA_OLD above)
+for _l in /w/lib.part/*; do
+	_und=" $(${T}readelf --dyn-syms -W $_l | awk "\$7 == \"UND\" { sub(/@.*/, \"\", \$8); print \$8 }" | tr "\n" " ")"
+	for _q in $ALSA_OLD; do
+		case "$_und" in *" snd_pcm_$_q "*) rm -rf /w/lib.part; echo "ERROR: $(basename $_l) calls snd_pcm_$_q, which BaseOS binds to the old ALSA API"; exit 1 ;; esac
+	done
+done
+rm -rf /w/lib; mv /w/lib.part /w/lib   # the cache only ever holds a set that passed the checks
 '
 # license texts, straight from the pinned tarballs
 for _p in SDL2-2.28.5:LICENSE.txt:SDL2 SDL2_image-2.8.8:LICENSE.txt:SDL2_image libogg-1.3.5:COPYING:libogg libvorbis-1.3.7:COPYING:libvorbis; do

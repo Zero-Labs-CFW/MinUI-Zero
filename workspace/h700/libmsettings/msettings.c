@@ -67,14 +67,18 @@ static int on_baseos(void) {
 // tens of thousands of dB), so we map the RAW integer over the control's queried range, which is
 // linear and higher=louder (MEASURED 2026-08-06 on this H700 codec: raw 0-63, 40 = 63% — NOT
 // reversed like the A133P Brick).
-#define VOL_CTL "digital volume"
+// BaseOS: its default PCM (/etc/asound.conf, a ctl_elems hook) pins 'digital volume' at 63 and LOCKS it for as
+// long as a PCM is open, so a write during a game is dropped and the volume keys did nothing (MEASURED 2026-12-04
+// on the Plus: the write returns, the control stays 63; 'lineout volume', raw 0-31, takes it). The level is
+// therefore the lineout stage there, the one BaseOS leaves to the frontend.
+#define VOL_CTL (on_baseos() ? "lineout volume" : "digital volume")
 
 static int cur_vol = -1; // 0-20 UI scale; -1 = not yet read
 static snd_mixer_t*      vol_mixer = NULL;
 static snd_mixer_elem_t* vol_elem  = NULL;
-static long vol_min = 0, vol_max = 63; // 'digital volume' raw range, queried at open
+static long vol_min = 0, vol_max = 63; // the control's raw range, queried at open
 
-// Open the codec mixer once and cache the 'digital volume' element for the process lifetime.
+// Open the codec mixer once and cache the volume element (VOL_CTL) for the process lifetime.
 static void vol_open(void) {
 	if (vol_mixer) return;
 	if (snd_mixer_open(&vol_mixer, 0) < 0) { vol_mixer = NULL; return; }
@@ -186,7 +190,8 @@ void InitSettings(void) {
 	// after a flash: the frontend's alsactl restore has set the baseline and nothing has opened a
 	// PCM yet, so the register is still meaningful).
 	int ui = vol_restore();
-	if (ui < 0 && vol_elem) {
+	// Not on BaseOS: the lineout register there is the driver's default, not a level anyone chose (10 below).
+	if (ui < 0 && vol_elem && !on_baseos()) {
 		long v = vol_min, range = vol_max - vol_min;
 		if (range > 0 && snd_mixer_selem_get_playback_volume(vol_elem, SND_MIXER_SCHN_MONO, &v) >= 0)
 			ui = (int)(((v - vol_min) * 20 + range / 2) / range);
