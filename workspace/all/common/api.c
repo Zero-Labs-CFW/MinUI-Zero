@@ -254,7 +254,7 @@ SDL_Surface* GFX_init(int mode) {
 	
 	return gfx.screen;
 }
-// A platform may free the surface and hand back a new one (miyoomini does on every resize). gfx.screen
+// A platform may free the surface and hand back a new one (miyoomini and h700 do on every resize). gfx.screen
 // has to follow, or PWR_sleep clears a freed surface: sleeping in a game crashed minarch on the Miyoo.
 SDL_Surface* GFX_resize(int w, int h, int pitch) {
 	gfx.screen = PLAT_resizeVideo(w,h,pitch);
@@ -2932,7 +2932,7 @@ void PWR_powerOff(void) {
 			h = HDMI_HEIGHT;
 			p = HDMI_PITCH;
 		}
-		gfx.screen = GFX_resize(w,h,p);
+		GFX_resize(w,h,p);
 		
 		char* msg;
 		if (pwr.battery_empty) msg = exists(AUTO_RESUME_PATH) ? "Battery empty,\nquicksave created" : "Battery empty,\npowering off";
