@@ -1564,10 +1564,13 @@ static int zero_owns_os(void) {
 	return owns;
 }
 
+static void cpu_release(void);
 void PLAT_setCPUSpeed(int speed) {
-	// The closed-loop governor drives clocks via PLAT_setCPUMaxFreq (the ceiling); this discrete
-	// entry point just logs. Real ceiling writes happen in setCPUMaxFreq when we own the OS.
+	// The closed-loop governor drives clocks via PLAT_setCPUMaxFreq (the ceiling); the discrete speeds write no
+	// ceiling. MENU and POWERSAVE are minarch parking the core (in-game menu, sleep): let go of the clock floor
+	// there, or a pinned 1512 MHz floor burns through a screen-off faux-sleep. Gov_restore puts it back.
 	if (!zero_owns_os()) LOG_info("PLAT_setCPUSpeed(%d) — guest mode, not applied\n", speed);
+	else if (speed == CPU_SPEED_MENU || speed == CPU_SPEED_POWERSAVE) cpu_release();
 }
 
 // THE CLOCK FLOOR (scaling_min_freq). A ceiling alone is not enough here: the present is locked to vblank, so a
@@ -1594,11 +1597,24 @@ static void cpu_apply(void) {
 	LOG_info("PLAT_setCPUMaxFreq: %d kHz -> scaling_max_freq %d, floor %d%s\n", cpu_req_khz, ceil_khz, floor_khz, cpu_floor_pin ? " (pinned)" : "");
 }
 
+// The core is parked: floor to the lowest step, ceiling untouched. cpu_released makes the next ceiling write
+// (Gov_restore on resume, or the governor's own re-assert) land even though the value did not change.
+static int cpu_released = 0;
+static void cpu_release(void) {
+	if (cpu_released || cpu_req_khz <= 0) return; // nothing applied yet (the launcher's minui.elf, a game still loading)
+	int low = getInt("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_min_freq");
+	if (low <= 0) return;
+	putInt(MINFREQ_PATH, low);
+	cpu_released = 1;
+	LOG_info("PLAT_setCPUSpeed: parked, floor %d\n", low);
+}
+
 void PLAT_setCPUMaxFreq(int khz) {
 	// THE THESIS, now real on our own OS: set the schedutil ceiling (scaling_max_freq); the
 	// kernel governor picks beneath it. As a guest we only log. Re-asserted ~1/s, so log on
 	// change only (thousands of identical lines otherwise).
-	if (khz == cpu_req_khz) return;
+	if (khz == cpu_req_khz && !cpu_released) return;
+	cpu_released = 0;
 	cpu_req_khz = khz;
 	if (zero_owns_os()) cpu_apply();
 	else LOG_info("PLAT_setCPUMaxFreq: %d kHz — guest mode, not applied\n", khz);

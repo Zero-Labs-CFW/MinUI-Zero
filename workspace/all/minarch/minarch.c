@@ -4938,6 +4938,9 @@ void Menu_afterSleep(void) {
 	// sleep interval cannot be classified as a gameplay slowdown on resume.
 	RunLoop_resetWindow();
 	Gov_restore();
+	// Slept with the in-game menu open: back to the clock the menu entered with (Menu_loop), not the game one.
+	// Closing the menu restores the governor again.
+	if (show_menu) PWR_setCPUSpeed(CPU_SPEED_POWERSAVE);
 	dup_force_present = 1; // wake repaint may be byte-identical; present it anyway
 #ifdef ZERO_FRONTEND_THREADING_V2
 	// Woke back into a live depth-2 session: re-arm the crash canary (cleared by Menu_beforeSleep).
@@ -7843,8 +7846,10 @@ static int zero_boot_timing = -1;
 					}
 					int prev_ceil = gov_state.ceil_khz;
 					gov_tick(&gov_state, &gov_profile, frame_overrun);
-					// after the tick, so the floor lands on the recovered ceiling (platform.c cpu_apply; no-op off h700)
-					if (frame_overrun == GOV_SIGNAL_BIGSLIP || frame_overrun == GOV_SIGNAL_SLIP) PLAT_pinCPUFloor();
+					// after the tick, so the floor lands on the recovered ceiling (platform.c cpu_apply; no-op off h700).
+					// Not in fast-forward (its target is unreachable by design, so every tick reads as a slip) and not
+					// under GOV_DISABLE (the ceiling never sinks again, so one slip would hold f_max all session).
+					if ((frame_overrun == GOV_SIGNAL_BIGSLIP || frame_overrun == GOV_SIGNAL_SLIP) && !fast_forward && !gov_off) PLAT_pinCPUFloor();
 					if (gov_state.ceil_khz != prev_ceil) // log only when the ceiling actually moves
 						LOG_info("gov: ceil %d->%d kHz (temp=%dC, signal=%d gen=%.1f/%.1f)\n", prev_ceil, gov_state.ceil_khz, gov_read_temp_c(), frame_overrun, gov_gen, gov_target_fps);
 					{ // is the ceiling actually BINDING? An inert cap (schedutil sitting below it on

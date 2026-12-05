@@ -16,6 +16,7 @@
 # BaseOS (pvaibhav/BaseOS) runs this as its generic frontend (card System/launch_frontend.sh). It owns the
 # loader, kernel, display config, radio bring-up and the power cut; everything BaseOS-only below keys on this.
 BASEOS=; [ -f /etc/baseos-release ] && BASEOS=1
+export BASEOS # paks and tools key on it too (Settings, Device Sync, File Transfer)
 
 # --- where is the card? muOS mounts it at /mnt/mmc; a bare OS layer may use /mnt/sdcard --------
 if [ -d /mnt/mmc/.system/h700 ]; then
@@ -59,7 +60,7 @@ find "$SDCARD_PATH/.fseventsd" -type f ! -name no_log -exec rm -f {} + 2>/dev/nu
 rm -f "$SDCARD_PATH/.DS_Store" "$SDCARD_PATH"/._* 2>/dev/null
 # the & belongs OUTSIDE the subshell: inside it backgrounded only the find, and the sleep 15 ran in the
 # foreground of every boot (menu-ready 7 s -> 22 s on the Brick and Smart Pro, 2026-09-22)
-_running sweep || { ( sleep 15; while pidof minarch.elf >/dev/null 2>&1; do sleep 30; done; nice -n 19 find "$ROMS_PATH" "$BIOS_PATH" "$SAVES_PATH" "$SDCARD_PATH/Collections" \( -name "._*" -o -name ".DS_Store" -o -name "Thumbs.db" -o -name "ehthumbs.db" -o -name "desktop.ini" \) -exec rm -f {} + 2>/dev/null ) &
+_running sweep || { ( sleep 15; while grep -qsx minarch.elf /proc/[0-9]*/comm; do sleep 30; done; nice -n 19 find "$ROMS_PATH" "$BIOS_PATH" "$SAVES_PATH" "$SDCARD_PATH/Collections" \( -name "._*" -o -name ".DS_Store" -o -name "Thumbs.db" -o -name "ehthumbs.db" -o -name "desktop.ini" \) -exec rm -f {} + 2>/dev/null ) &
 	echo $! > /tmp/zero-sweep.pid; }
 export CHEATS_PATH="$SDCARD_PATH/Cheats"
 export USERDATA_PATH="$SDCARD_PATH/.userdata/$PLATFORM"
@@ -156,7 +157,7 @@ export SDL_AUDIODRIVER=alsa
 
 mkdir -p "$LOGS_PATH" "$SAVES_PATH" "$SHARED_USERDATA_PATH/.minui" "$USERDATA_PATH" 2>/dev/null
 LOG="$LOGS_PATH/launch.txt"
-: > "$LOG" 2>/dev/null
+true > "$LOG" 2>/dev/null
 # Loud on purpose: a DEVICE no boards.txt row matches runs the Plus layout and flags (no lid, no deep sleep) in
 # every binary (platform.c h700_board). bin/board also accepts the "rg35xx-" form, which the C lookup does not.
 if [ -z "$(sh "$SYSTEM_PATH/bin/board" id "$DEVICE" 2>/dev/null)" ] || [ "${DEVICE#rg35xx-}" != "$DEVICE" ]; then
@@ -285,8 +286,13 @@ done
 [ -n "$_top" ] && [ "$_top" -lt "$_cap" ] && _cap=$_top
 # BaseOS boots on the performance governor (gate 0, the Plus: OPP 480000..1512000), so the floor is not known to be
 # the lowest step: put it there, as NextUI's governor.sh does, so schedutil can idle all the way down.
-[ -n "$BASEOS" ] && [ -n "$_low" ] && echo $_low > /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq 2>/dev/null
-echo $_cap > /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null
+# Also run after every game: it leaves its last ceiling behind (as low as the floor) and a raised floor
+# (ZERO_GAME_FLOOR, or the ceiling itself once a slip pinned it). The menu gets the full range back.
+_cpu_restore() {
+	[ -n "$BASEOS" ] && [ -n "$_low" ] && echo $_low > /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq 2>/dev/null
+	echo $_cap > /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null
+}
+_cpu_restore
 # In-game clock floor (platform.c PLAT_setCPUMaxFreq): the highest step that runs at the lowest step voltage, read
 # from the kernel OPP table, so holding it costs nothing per cycle (the Plus: 480/720/936 MHz all at 900 mV, MEASURED
 # 2026-12-04). Without it schedutil sits at 480-720 under a vblank-locked game and never climbs out of 30 fps.
@@ -557,6 +563,7 @@ if [ -f "$AUTO_RESUME" ]; then
 		apply_volume
 		zero_rotate_prev_log "$_pak"
 		sh "$_pak" "$_rom" >> "$LOG" 2>&1
+		_cpu_restore
 		[ -f /tmp/poweroff ] && { echo "poweroff requested (boot-to-game)" >> "$LOG"; power_off; }
 	fi
 fi
@@ -598,10 +605,7 @@ while : ; do
 		zero_rotate_prev_log_cmd "$CMD" # previous game log (functions above)
 		sh -c "$CMD"
 		echo "game exited rc=$?" >> "$LOG"
-		# the game left its last ceiling behind (as low as the floor): the menu gets the full range back
-		echo $_cap > /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null
-		# the game raised the clock floor (ZERO_GAME_FLOOR): the menu idles at the lowest step
-		[ -n "$BASEOS" ] && [ -n "$_low" ] && echo $_low > /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq 2>/dev/null
+		_cpu_restore
 		apply_volume   # ...nor back into the menu if the game was killed while muted
 		[ -f /tmp/poweroff ] && { echo "poweroff requested (in-game)" >> "$LOG"; power_off; }
 		echo "$(date +'%F %T')" > "$DATETIME_PATH"
