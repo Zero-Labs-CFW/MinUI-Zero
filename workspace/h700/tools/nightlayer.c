@@ -15,7 +15,7 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 #define DISP_LAYER_SET_CONFIG2 0x49
-#define NIGHT_FILE "/mnt/mmc/.userdata/h700/night"
+#define NIGHT_FILE "/mnt/SDCARD/.userdata/h700/night"
 static const int night_alpha[4] = { 190, 160, 133, 107 }; // keep in step with msettings.c
 
 int main(int argc, char* argv[]) {

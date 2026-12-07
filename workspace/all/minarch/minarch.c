@@ -3878,6 +3878,9 @@ static void selectScaler(int src_w, int src_h, int src_p) {
 	// (platform.c fx_*), so it wants the CHEAP geometry back — a panel-sized surface meant the CPU
 	// scaled every pixel in software, which is the ~45%-vs-25% regression Dan measured on 2026-09-08.
 	if (screen_effect != EFFECT_NONE) render_fit = 1;
+	// The fbdev present (BaseOS) has no scaler behind it: an oversized surface would be cut off, not shrunk.
+	extern int PLAT_presentIsUnscaled(void);
+	if (PLAT_presentIsUnscaled()) render_fit = 1;
 #endif
 	
 	if (downsample) buffer_realloc(src_w,src_h,src_p);
@@ -4935,6 +4938,9 @@ void Menu_afterSleep(void) {
 	// sleep interval cannot be classified as a gameplay slowdown on resume.
 	RunLoop_resetWindow();
 	Gov_restore();
+	// Slept with the in-game menu open: back to the clock the menu entered with (Menu_loop), not the game one.
+	// Closing the menu restores the governor again.
+	if (show_menu) PWR_setCPUSpeed(CPU_SPEED_POWERSAVE);
 	dup_force_present = 1; // wake repaint may be byte-identical; present it anyway
 #ifdef ZERO_FRONTEND_THREADING_V2
 	// Woke back into a live depth-2 session: re-arm the crash canary (cleared by Menu_beforeSleep).
@@ -5992,9 +5998,10 @@ static void Menu_scale(SDL_Surface* src, SDL_Surface* dst) {
 	}
 	
 #if defined(GOV_PLATFORM_H700)
-	if (screen_effect != EFFECT_NONE &&
+	extern int PLAT_presentIsUnscaled(void);
+	if ((screen_effect != EFFECT_NONE || PLAT_presentIsUnscaled()) &&
 	    (scaling == SCALE_ASPECT || scaling == SCALE_FULLSCREEN)) {
-		// The effect path already has a panel-space rectangle. Reuse it for the
+		// The effect path (and every scaled mode on the fbdev present) already has a panel-space rectangle. Reuse it for the
 		// menu/thumbnail instead of snapping the width to a different multiple of 8.
 		rx = renderer.dst_x * dw / DEVICE_WIDTH;
 		ry = renderer.dst_y * dh / DEVICE_HEIGHT;
@@ -7839,6 +7846,10 @@ static int zero_boot_timing = -1;
 					}
 					int prev_ceil = gov_state.ceil_khz;
 					gov_tick(&gov_state, &gov_profile, frame_overrun);
+					// after the tick, so the floor lands on the recovered ceiling (platform.c cpu_apply; no-op off h700).
+					// Not in fast-forward (its target is unreachable by design, so every tick reads as a slip) and not
+					// under GOV_DISABLE (the ceiling never sinks again, so one slip would hold f_max all session).
+					if ((frame_overrun == GOV_SIGNAL_BIGSLIP || frame_overrun == GOV_SIGNAL_SLIP) && !fast_forward && !gov_off) PLAT_pinCPUFloor();
 					if (gov_state.ceil_khz != prev_ceil) // log only when the ceiling actually moves
 						LOG_info("gov: ceil %d->%d kHz (temp=%dC, signal=%d gen=%.1f/%.1f)\n", prev_ceil, gov_state.ceil_khz, gov_read_temp_c(), frame_overrun, gov_gen, gov_target_fps);
 					{ // is the ceiling actually BINDING? An inert cap (schedutil sitting below it on

@@ -55,6 +55,8 @@ workspace/core
 workspace/core2
 workspace/h700/tools/layerclean
 workspace/h700/tools/build/
+# built by workspace/h700/udhcpd/build.sh; the shipped copy is skeleton/SYSTEM/h700/bin/udhcpd
+workspace/h700/udhcpd/udhcpd
 
 # personal agent notes (device IPs, workflow), never committed
 CLAUDE.local.md

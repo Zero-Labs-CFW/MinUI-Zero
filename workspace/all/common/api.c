@@ -149,6 +149,8 @@ SDL_Surface* GFX_init(int mode) {
 	PLAT_initLid();
 	
 	gfx.screen = PLAT_initVideo();
+	// miyoomini returns NULL when its video memory cannot be allocated; exit instead of dereferencing it below
+	if (!gfx.screen) { LOG_error("GFX_init: no screen surface, exiting\n"); exit(1); }
 	gfx.vsync = VSYNC_STRICT;
 	gfx.mode = mode;
 	
@@ -252,6 +254,12 @@ SDL_Surface* GFX_init(int mode) {
 	TTF_SetFontStyle(font.small, TTF_STYLE_BOLD);
 	TTF_SetFontStyle(font.tiny, TTF_STYLE_BOLD);
 	
+	return gfx.screen;
+}
+// A platform may free the surface and hand back a new one (miyoomini and h700 do on every resize). gfx.screen
+// has to follow, or PWR_sleep clears a freed surface: sleeping in a game crashed minarch on the Miyoo.
+SDL_Surface* GFX_resize(int w, int h, int pitch) {
+	gfx.screen = PLAT_resizeVideo(w,h,pitch);
 	return gfx.screen;
 }
 void GFX_quit(void) {
@@ -571,6 +579,7 @@ FALLBACK_IMPLEMENTATION int PLAT_supportsOverscan(void) { return 0; }
 FALLBACK_IMPLEMENTATION int PLAT_presentWaitsForVsync(void) { return 0; } // unknown: the audio servo assumes audio may pace the loop
 FALLBACK_IMPLEMENTATION void PLAT_setEffectColor(int next_color) { }
 FALLBACK_IMPLEMENTATION void PLAT_setCPUMaxFreq(int khz) { } // platforms without a cpufreq cap: no-op
+FALLBACK_IMPLEMENTATION void PLAT_pinCPUFloor(void) { } // only where the kernel governor cannot climb out of a vblank lock (h700)
 FALLBACK_IMPLEMENTATION int PLAT_supportsUndervolt(void) { return 0; } // undervolt off unless a platform confirms a mechanism
 FALLBACK_IMPLEMENTATION void PLAT_setUndervolt(int millivolts) { } // no-op
 FALLBACK_IMPLEMENTATION void PLAT_setCPUVoltForCeil(int khz) { } // voltage authority: no-op without a calibrated platform
@@ -2925,7 +2934,7 @@ void PWR_powerOff(void) {
 			h = HDMI_HEIGHT;
 			p = HDMI_PITCH;
 		}
-		gfx.screen = GFX_resize(w,h,p);
+		GFX_resize(w,h,p);
 		
 		char* msg;
 		if (pwr.battery_empty) msg = exists(AUTO_RESUME_PATH) ? "Battery empty,\nquicksave created" : "Battery empty,\npowering off";
@@ -2966,12 +2975,16 @@ static void PWR_enterSleep(void) {
 	else {
 		PLAT_enableBacklight(0);
 	}
+#ifndef GOV_PLATFORM_H700 // h700 ships no keymon (workspace/h700/makefile): skip a fork and a /proc scan per sleep
 	system("killall -STOP keymon.elf");
+#endif
 	
 	sync();
 }
 static void PWR_exitSleep(void) {
+#ifndef GOV_PLATFORM_H700 // no keymon on h700 (see PWR_enterSleep)
 	system("killall -CONT keymon.elf");
+#endif
 	// Reopen the audio device BEFORE re-applying volume. SND_resume() can do a full device open, and
 	// opening the PCM can perturb the codec's volume register (DAPM power-up on h700) — so setting
 	// volume first would be silently undone, leaving audio dead after wake (audit 2026-08-07). This

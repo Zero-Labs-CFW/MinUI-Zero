@@ -1,11 +1,11 @@
 // h700 — Anbernic RG35XX Plus / RG35XX-H (Allwinner sun50iw9)
 //
-// Input codes below are the muOS keyboard layout (SDL scancodes), derived from muOS's own
-// InputAutoCfg for this device: dpad=WASD, A=LSHIFT, B=LCTRL, Start=RETURN, and friends. They are
-// the HOSTED-DEV mapping — what the muOS kernel's gpio-keys-polled device emits through SDL while
-// we run inside muOS. Marked V0-UNVERIFIED until a live run confirms them; platform.c also logs
-// every unmapped key it sees (MINUI_INPUT_DEBUG=1), so the first hands-on session corrects this
-// file from its own log. A future MinUI Zero image owns the input driver and may re-map at will.
+// Input is RAW EVDEV on every OS this runs on (muOS, Zero's image, BaseOS): platform.c reads the nodes itself
+// (evdev_scan, ev_translate) and never takes a key from SDL. The CODE_* values below are those evdev codes, the
+// same table as NextUI's h700 platform.h and as MEASURED on the Plus under BaseOS 1.5.4 (ANBERNIC-keys: A304 B305
+// X307 Y306 L1 308 R1 309 L2 314 R2 315 Select310 Start311 Menu312; axp2202-pek: POWER 116; vol 115/114). The
+// d-pad is a hat (ABS 16/17), so CODE_UP..RIGHT only name the KEY_ arrows. Nothing compares raw codes against
+// these here; shared code only tests them against CODE_NA (minput pills, HAS_POWER_BUTTON/HAS_MENU_BUTTON).
 
 #ifndef PLATFORM_H
 #define PLATFORM_H
@@ -47,43 +47,43 @@
 #define	BUTTON_MINUS	BUTTON_NA
 
 ///////////////////////////////
-// SDL scancodes for the muOS keyboard layout. V0-UNVERIFIED (see header note).
+// evdev key codes (see header note).
 
-#define CODE_UP			26	// W
-#define CODE_DOWN		22	// S
-#define CODE_LEFT		4	// A
-#define CODE_RIGHT		7	// D
+#define CODE_UP			103	// KEY_UP (the pad sends a hat instead)
+#define CODE_DOWN		108	// KEY_DOWN
+#define CODE_LEFT		105	// KEY_LEFT
+#define CODE_RIGHT		106	// KEY_RIGHT
 
-#define CODE_SELECT		229	// RSHIFT
-#define CODE_START		40	// RETURN
+#define CODE_SELECT		310
+#define CODE_START		311
 
-#define CODE_A			225	// LSHIFT
-#define CODE_B			224	// LCTRL
-#define CODE_X			44	// SPACE
-#define CODE_Y			226	// LALT
+#define CODE_A			304
+#define CODE_B			305
+#define CODE_X			307
+#define CODE_Y			306
 
-#define CODE_L1			8	// E
-#define CODE_R1			23	// T
-#define CODE_L2			43	// TAB
-#define CODE_R2			42	// BACKSPACE
-// L3/R3 ARE mapped on the stick boards (not yet device-tested), but not through these: CODE_* are SDL
-// scancodes, read only by the shared SDL fallback PLAT_pollInput that platform.c replaces with raw evdev,
-// where L3/R3 arrive as 313/316 (ev_translate). What still reads these is minput's presence check, so they
-// are the evdev code when a device node advertises it (h700_has_l3/r3, set by PLAT_initInput from
-// EVIOCGBIT: only the H, Pro and RG40XX trees declare keyL3/keyR3), else NA and minput hides the pills.
-// Same shape as NextUI h700-rc11 platform.h:74-75. Runtime values: never use them as case labels.
+#define CODE_L1			308
+#define CODE_R1			309
+#define CODE_L2			314
+#define CODE_R2			315
+// L3/R3 ARE mapped on the stick boards (not yet device-tested) by ev_translate (313/316). What reads these is
+// minput's presence check, so they are the evdev code when a device node advertises it (h700_has_l3/r3, set
+// by PLAT_initInput from EVIOCGBIT: only the H, Pro and RG40XX trees declare keyL3/keyR3), else NA and minput
+// hides the pills. Same shape as NextUI h700-rc11 platform.h:74-75. Runtime values: never use them as case labels.
 extern int h700_has_l3, h700_has_r3;
 #define CODE_L3			(h700_has_l3 ? 313 : CODE_NA)
 #define CODE_R3			(h700_has_r3 ? 316 : CODE_NA)
 
-#define CODE_MENU		41	// ESC
-#define CODE_POWER		102
+// No CODE_MENU_ALT: 354 is a fixed ~180 ms pulse at MENU's release, not a second button (ev_translate drops it),
+// and the shared fallback input path would map CODE_MENU_ALT to a second MENU press.
+#define CODE_MENU		312
+#define CODE_POWER		116
 
-#define CODE_PLUS		128
-#define CODE_MINUS		129
+#define CODE_PLUS		115	// KEY_VOLUMEUP
+#define CODE_MINUS		114	// KEY_VOLUMEDOWN
 
 ///////////////////////////////
-// muOS-Keys is also js0; joystick numbering unverified until a live run.
+// SDL joystick is not an input source here (PLAT_initInput).
 
 #define JOY_UP			JOY_NA
 #define JOY_DOWN		JOY_NA
@@ -202,9 +202,9 @@ extern int h700_row_pitch;
 
 ///////////////////////////////
 
-// HOSTED-DEV: muOS mounts its storage at /mnt/mmc (verified on-device; /mnt/sdcard does not
-// exist there). Our own image will define its own mount and this changes with it.
-#define SDCARD_PATH "/mnt/mmc"
+// /mnt/SDCARD, the scene's canonical card path. BaseOS links it to its /mnt/sdcard mount; on our own
+// image (card at /mnt/mmc) tools/h700-strip/minui-frontend.sh creates the same link before any binary runs.
+#define SDCARD_PATH "/mnt/SDCARD"
 #define MUTE_VOLUME_RAW 0
 
 ///////////////////////////////

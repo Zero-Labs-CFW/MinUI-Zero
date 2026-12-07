@@ -203,5 +203,7 @@ void scale3x_grid25(void* __restrict src, void* __restrict dst, uint32_t sw, uin
 // scale=0..6: integer scalers (0 means cropped 1x). strength=0/1/2: full/half/quarter.
 // NULL means unsupported (including a native 1x LCD grid, which has no subpixels).
 scaler_t scaler_effect(int scale, int grid, unsigned strength);
+// The same final-size sampler with no pattern: for a present path that cannot scale the surface itself.
+scaler_t scaler_fit(void);
 
 #endif

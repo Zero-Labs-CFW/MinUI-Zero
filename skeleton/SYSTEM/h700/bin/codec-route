@@ -1,0 +1,17 @@
+#!/bin/sh
+# codec-route: the h700 codec output routing by control name, for BaseOS (MinUI.pak/launch.sh at boot, bin/suspend
+# after a wake). Our own image restores its codec.snap instead; that snapshot was taken on another kernel and
+# restores by raw control number, so it is not used here. The names and values are the ones BaseOS's own
+# baseos-startup-sound plays with (v1.5.4). "SPK" is left alone: BaseOS's speaker-amp module switches the speaker
+# against the headphone jack, and forcing it on here would play through the speaker with headphones in.
+# "tx hub mode" stays Off: on was the power on/off speaker pop (see minui-frontend.sh codec_restore).
+# The user's level is not set here: launch.sh apply_volume and PWR_exitSleep own it. On BaseOS that level is
+# 'lineout volume' (its default PCM pins and locks 'digital volume' while open), so this no longer forces it to 31.
+# Not device-tested.
+# The codec by card id, as libmsettings opens it (hw:audiocodec, then hw:0): index 0 is not promised to be it.
+C=audiocodec; [ -e /proc/asound/audiocodec ] || C=0
+amixer -q -c "$C" sset 'OutputL Mixer DACL' on 2>/dev/null
+amixer -q -c "$C" sset 'OutputR Mixer DACR' on 2>/dev/null
+amixer -q -c "$C" sset 'LINEOUT' on 2>/dev/null
+amixer -q -c "$C" cset name="tx hub mode" 0 2>/dev/null
+exit 0

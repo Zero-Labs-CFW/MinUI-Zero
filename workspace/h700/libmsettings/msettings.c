@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
 #include <alsa/asoundlib.h>
 
 #include "msettings.h"
@@ -46,6 +48,14 @@ static void dispdbg_cmd(const char* cmd, const char* param) {
 	if (param) putStr(DISPDBG "param", param);
 	putStr(DISPDBG "start", "1");
 }
+// BaseOS (/etc/baseos-release) sets the backlight with one /dev/disp ioctl, as NextUI does on this family
+// (nextui/main workspace/h700/libmsettings/msettings.c:731-739, DISP_LCD_SET_BRIGHTNESS = 0x102).
+#define DISP_LCD_SET_BRIGHTNESS 0x102
+static int on_baseos(void) {
+	static int baseos = -1;
+	if (baseos < 0) baseos = access("/etc/baseos-release", F_OK) == 0;
+	return baseos;
+}
 
 // Volume drives the codec's 'digital volume' mixer via libasound in-process (snd_mixer), NOT a
 // forked amixer. MinUI Zero removes pipewire — a headless rootfs can't autolaunch its D-Bus session
@@ -57,14 +67,18 @@ static void dispdbg_cmd(const char* cmd, const char* param) {
 // tens of thousands of dB), so we map the RAW integer over the control's queried range, which is
 // linear and higher=louder (MEASURED 2026-08-06 on this H700 codec: raw 0-63, 40 = 63% — NOT
 // reversed like the A133P Brick).
-#define VOL_CTL "digital volume"
+// BaseOS: its default PCM (/etc/asound.conf, a ctl_elems hook) pins 'digital volume' at 63 and LOCKS it for as
+// long as a PCM is open, so a write during a game is dropped and the volume keys did nothing (MEASURED 2026-12-04
+// on the Plus: the write returns, the control stays 63; 'lineout volume', raw 0-31, takes it). The level is
+// therefore the lineout stage there, the one BaseOS leaves to the frontend.
+#define VOL_CTL (on_baseos() ? "lineout volume" : "digital volume")
 
 static int cur_vol = -1; // 0-20 UI scale; -1 = not yet read
 static snd_mixer_t*      vol_mixer = NULL;
 static snd_mixer_elem_t* vol_elem  = NULL;
-static long vol_min = 0, vol_max = 63; // 'digital volume' raw range, queried at open
+static long vol_min = 0, vol_max = 63; // the control's raw range, queried at open
 
-// Open the codec mixer once and cache the 'digital volume' element for the process lifetime.
+// Open the codec mixer once and cache the volume element (VOL_CTL) for the process lifetime.
 static void vol_open(void) {
 	if (vol_mixer) return;
 	if (snd_mixer_open(&vol_mixer, 0) < 0) { vol_mixer = NULL; return; }
@@ -72,7 +86,8 @@ static void vol_open(void) {
 	snd_mixer_selem_id_alloca(&sid);
 	snd_mixer_selem_id_set_index(sid, 0);
 	snd_mixer_selem_id_set_name(sid, VOL_CTL);
-	if (snd_mixer_attach(vol_mixer, "hw:0") < 0 ||
+	// The codec by card name (BaseOS lists 0 audiocodec, 1 ahubdam, 2 ahubhdmi), card 0 if no card has that name
+	if ((snd_mixer_attach(vol_mixer, "hw:audiocodec") < 0 && snd_mixer_attach(vol_mixer, "hw:0") < 0) ||
 	    snd_mixer_selem_register(vol_mixer, NULL, NULL) < 0 ||
 	    snd_mixer_load(vol_mixer) < 0 ||
 	    !(vol_elem = snd_mixer_find_selem(vol_mixer, sid))) {
@@ -90,7 +105,7 @@ static void vol_open(void) {
 // (what this did) adopts 0 and plays the whole game silent — the "no audio on first launch" bug
 // (Dan, fixed 2026-08-10). tg5040 has the same read-then-WRITE contract via its own persistence
 // (msettings.c: InitSettings ends with SetVolume(GetVolume())); this is that, file-backed.
-#define VOL_FILE "/mnt/mmc/.userdata/h700/volume"
+#define VOL_FILE "/mnt/SDCARD/.userdata/h700/volume"
 static void vol_persist(int ui) {
 	FILE* f = fopen(VOL_FILE, "w");
 	if (!f) return;
@@ -117,8 +132,8 @@ static int vol_restore(void) { // -1 = no saved value
 // A NEW file for the curve: the old one ("brightness", linear UI*255/10, from b8971c06, in the 1049ef0e beta)
 // is read once and mapped to the nearest curve level, so a card that has it does not jump from raw 76 (old
 // UI 3) to raw 16 (new UI 3). The old file is left alone, for a downgrade.
-#define BRIGHT_FILE    "/mnt/mmc/.userdata/h700/brightness2"
-#define BRIGHT_FILE_V1 "/mnt/mmc/.userdata/h700/brightness"
+#define BRIGHT_FILE    "/mnt/SDCARD/.userdata/h700/brightness2"
+#define BRIGHT_FILE_V1 "/mnt/SDCARD/.userdata/h700/brightness"
 static int cur_bright = 0; // -4..10 UI as last written by this process (below 0 = night steps)
 static int have_bright = 0; // cur_bright is set (a night step is negative, so no -1 sentinel)
 // NIGHT STEPS (D69). On this panel neither the display engine's enhance_bright/contrast (TrimUI's way) nor a
@@ -127,7 +142,7 @@ static int have_bright = 0; // cur_bright is set (a night step is negative, so n
 // hold the backlight at level 0 and lower the alpha. platform.c owns the layer and re-commits its whole config
 // every frame, so it carries this value in that commit (GetNightAlpha); a separate ioctl would be undone by the
 // next frame. A night step is saved in its own file, so brightness2 (1..10) and older builds are untouched.
-#define NIGHT_FILE "/mnt/mmc/.userdata/h700/night"
+#define NIGHT_FILE "/mnt/SDCARD/.userdata/h700/night"
 static const int night_alpha[4] = { 190, 160, 133, 107 }; // -1..-4: the Miyoo ladder (luma 36/30/25/20, about 75/62/52/42% of normal) as alpha. Seven steps down to 35 were too dark at the bottom (Dan, H, 2026-11-02)
 static int cur_alpha = 255;
 static int night_read(void) { // 1..4, or 0 = none (a 5..7 from the seven-step test build reads as 4)
@@ -175,7 +190,8 @@ void InitSettings(void) {
 	// after a flash: the frontend's alsactl restore has set the baseline and nothing has opened a
 	// PCM yet, so the register is still meaningful).
 	int ui = vol_restore();
-	if (ui < 0 && vol_elem) {
+	// Not on BaseOS: the lineout register there is the driver's default, not a level anyone chose (10 below).
+	if (ui < 0 && vol_elem && !on_baseos()) {
 		long v = vol_min, range = vol_max - vol_min;
 		if (range > 0 && snd_mixer_selem_get_playback_volume(vol_elem, SND_MIXER_SCHN_MONO, &v) >= 0)
 			ui = (int)(((v - vol_min) * 20 + range / 2) / range);
@@ -209,6 +225,15 @@ int GetBrightness(void) { // -4..10 UI (below 0 = night steps)
 int GetVolume(void) { return cur_vol; }
 
 void SetRawBrightness(int value) { // 0-255
+	if (on_baseos()) {
+		int fd = open("/dev/disp", O_RDWR);
+		if (fd >= 0) {
+			unsigned long param[4] = { 0, (unsigned long)value, 0, 0 };
+			ioctl(fd, DISP_LCD_SET_BRIGHTNESS, param);
+			close(fd);
+		}
+		return;
+	}
 	char buf[16];
 	snprintf(buf, sizeof(buf), "%d", value);
 	dispdbg_cmd("setbl", buf);

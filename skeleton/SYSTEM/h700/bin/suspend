@@ -20,6 +20,18 @@ before() {
 	>&2 echo "Preparing for suspend..."
 	if pgrep wpa_supplicant >/dev/null 2>&1; then
 		wpa_running=1
+	elif ! command -v pgrep >/dev/null 2>&1; then
+		# a busybox with no pgrep (BaseOS's applet set is not verified): by comm, as Settings does
+		for c in /proc/[0-9]*/comm; do
+			n=; { read -r n < "$c"; } 2>/dev/null || true
+			if [ "$n" = wpa_supplicant ]; then wpa_running=1; fi
+		done
+	fi
+	if [ -f /etc/baseos-release ]; then
+		# BaseOS: the teardown of the bring-up bin/wifi-up.sh did (supplicant, udhcpc, wlan0 down). The muOS lines
+		# below left udhcpc running there.
+		sh "$(dirname "$0")/wifi-up.sh" stop || true
+		return 0
 	fi
 	# keepalive.sh (muOS's own rtw_power_mgnt=0 idle-drop fix) pings on a timer and dhcpcd holds a
 	# lease timer; both are started BY net.sh connect, so tearing down wpa_supplicant alone left two
@@ -49,6 +61,10 @@ after() {
 			for r in /sys/class/rfkill/rfkill*; do
 				if [ "$(cat "$r/type" 2>/dev/null || true)" = bluetooth ]; then echo 0 > "$r/state" 2>/dev/null || true; fi
 			done
+		elif [ -f /etc/baseos-release ]; then
+			# BaseOS: the boot bring-up itself, bin/wifi-up.sh start (wifi.txt again, one supplicant and one client).
+			# Already in the background (the caller runs after with &).
+			sh "$(dirname "$0")/wifi-up.sh" start >/dev/null 2>&1 || true
 		elif [ -f /etc/wpa_supplicant.conf ]; then
 			# Fallback only if the donor script is missing (it is not, on our image).
 			ifconfig wlan0 up 2>/dev/null || true
@@ -139,7 +155,9 @@ fi
 # else alsactl with the hub turned back Off.
 [ -x /opt/minui-zero/boot0-slot.sh ] && /opt/minui-zero/boot0-slot.sh ours || true   # our SPL back (see above)
 _zc=/opt/minui-zero/zero-codec
-if ! { [ -x $_zc ] && [ -f /opt/minui-zero/codec.snap ] && $_zc restore /opt/minui-zero/codec.snap "tx hub mode"; }; then
+if [ -f /etc/baseos-release ]; then
+	sh "$(dirname "$0")/codec-route" || true   # BaseOS: routing by control name, no snapshot (bin/codec-route)
+elif ! { [ -x $_zc ] && [ -f /opt/minui-zero/codec.snap ] && $_zc restore /opt/minui-zero/codec.snap "tx hub mode"; }; then
 	alsactl -U -f /opt/muos/device/control/asound.state restore 2>/dev/null || true
 	amixer -c 0 -q cset name="tx hub mode" 0 2>/dev/null || true   # amixer: an older rootfs zero-codec cannot set it
 fi

@@ -82,11 +82,35 @@ static const H700Board* h700_board(void) {
 		if (!strcmp(d, h700_boards[i].dev)) return &h700_boards[i];
 	return NULL;
 }
+// BaseOS names the panel turn itself: BASEOS_PANEL_ROTATION_CCW in /etc/baseos-release (90 on the RG28XX, 0 on
+// every other target), read the way its fbsplash reads it (BaseOS src/fbsplash.c panel_rotation). Its 90 CCW is
+// h700_rotate 270 and its 270 CCW is h700_rotate 90 (same pixel mapping as fbsplash rotate_point); 180 has no
+// rotate path here, so it reads as 0. -1 = not BaseOS, or a release file without the key: boards.txt decides.
+static int h700_baseos_rotate(void) {
+	static const char key[] = "BASEOS_PANEL_ROTATION_CCW=";
+	FILE* f = fopen("/etc/baseos-release", "r");
+	if (!f) return -1;
+	char line[160];
+	int rot = -1;
+	while (fgets(line, sizeof(line), f)) {
+		if (strncmp(line, key, sizeof(key) - 1)) continue;
+		int ccw = atoi(line + sizeof(key) - 1);
+		rot = ccw == 90 ? 270 : ccw == 270 ? 90 : 0;
+		break;
+	}
+	fclose(f);
+	return rot;
+}
 __attribute__((constructor)) static void h700_geometry_init(void) {
 	const H700Board* b = h700_board(); // unknown or unset: the 640x480 defaults above (the Plus)
 	const char* g = getenv("ZERO_H700_GEOMETRY");
+	// say so loudly: an unmatched DEVICE runs the Plus layout and flags (no lid, no sleep) without any other sign
+	if (!b) fprintf(stderr, "h700: BOARD UNKNOWN: DEVICE=\"%s\" matches no boards.txt row, using the Plus defaults\n",
+	                getenv("DEVICE") ? getenv("DEVICE") : "");
 	if (b) { h700_fixed_w = b->w; h700_fixed_h = b->h; h700_rotate = b->rot; h700_row_count = b->rows; h700_padding = b->pad;
 	         h700_scale_num = b->snum; h700_scale_den = b->sden; h700_scale_name = b->sname; }
+	int baseos_rot = h700_baseos_rotate();
+	if (baseos_rot >= 0) h700_rotate = baseos_rot;
 	if (g && g[0]) {
 		int w = 0, h = 0, r = 0;
 		if (sscanf(g, "%dx%dr%d", &w, &h, &r) >= 2 && w >= 320 && h >= 240 && w <= 1024 && h <= 768) {
@@ -842,6 +866,8 @@ SDL_Surface* PLAT_initVideo(void) {
 				if (nl) *nl = 0;
 			}
 			fclose(f);
+		} else if (getenv("DEVICE")) { // no muOS layer (own rootfs, BaseOS): the board id the launcher exports
+			snprintf(model, sizeof(model), "%s", getenv("DEVICE"));
 		}
 		LOG_info("model: %s\n", model);
 	}
@@ -1026,6 +1052,13 @@ void PLAT_vsync(int remaining) {
 
 // Integer scaling + centering, the MMP pattern exactly: minarch computes the scale and dst rect;
 // the platform honors both. (v0 ignored them — the first game ran 1:1 in the corner.)
+// The fbdev present copies the surface to the page pixel for pixel: nothing downstream scales it, and a surface
+// larger than the panel is cut off (fb_blit565). MEASURED 2026-12-04 on the Plus (BaseOS, ZERO_H700_FB): NES at
+// Aspect rendered 784x672 and the panel showed its top left 640x480, so the title sat a third off screen. The DE
+// layer scales any surface to the panel, which is what the oversized integer surfaces were built for. minarch
+// asks this to pick the final-size geometry instead.
+int PLAT_presentIsUnscaled(void) { return !vid.use_disp; }
+
 scaler_t PLAT_getScaler(GFX_Renderer* renderer) {
 	// _c16 (portable C), never _n16: those are hand-written ARM 32-bit assembly and this is aarch64.
 	scaler_t effect = NULL;
@@ -1038,6 +1071,7 @@ scaler_t PLAT_getScaler(GFX_Renderer* renderer) {
 		case EFFECT_GRID25: effect = scaler_effect(renderer->scale, 1, 2); break;
 	}
 	if (effect) return effect;
+	if (renderer->scale < 0) return scaler_fit(); // final-size surface, no effect: the fbdev present (PLAT_presentIsUnscaled)
 	switch (renderer->scale) {
 		case 6:  return scale6x6_c16;
 		case 5:  return scale5x5_c16;
@@ -1500,38 +1534,96 @@ void PLAT_powerOff(void) {
 	VIB_quit();
 	PWR_quit();
 	GFX_quit();
+	// BaseOS: zero all of fb0 (640x480, virtual 640x960 on the Plus, both pages) so no stale frame is left on the
+	// panel through the power-off, as NextUI does after GFX_quit (nextui/main workspace/h700/platform/platform.c:732).
+	if (exists("/etc/baseos-release")) {
+		int fd = open("/dev/fb0", O_RDWR);
+		struct fb_var_screeninfo v;
+		struct fb_fix_screeninfo fx;
+		if (fd >= 0 && !ioctl(fd, FBIOGET_VSCREENINFO, &v) && !ioctl(fd, FBIOGET_FSCREENINFO, &fx)) {
+			size_t n = (size_t)fx.line_length * v.yres_virtual;
+			void* p = mmap(NULL, n, PROT_READ|PROT_WRITE, MAP_SHARED, fd, 0);
+			if (p != MAP_FAILED) { memset(p, 0, n); munmap(p, n); }
+		}
+		if (fd >= 0) close(fd);
+	}
 	exit(0);
 }
 
 ///////////////////////////////
 
-// We own the governor only on the MinUI Zero image (marked /opt/minui-zero). As a guest on stock
-// muOS we must not fight the host. Cached: the marker does not change within a run.
+// We own the governor only on the MinUI Zero image (marked /opt/minui-zero) or as BaseOS's frontend
+// (/etc/baseos-release): BaseOS leaves the governor, sleep and power-off to the frontend. As a guest on
+// stock muOS we must not fight the host. Cached: the marker does not change within a run.
+// DEVICE_SWITCH (disp_open) stays on the /opt/minui-zero marker alone: BaseOS owns the display config.
 #define MAXFREQ_PATH "/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
+#define MINFREQ_PATH "/sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq"
 static int zero_owns_os(void) {
 	static int owns = -1;
-	if (owns < 0) owns = exists("/opt/minui-zero");
+	if (owns < 0) owns = exists("/opt/minui-zero") || exists("/etc/baseos-release");
 	return owns;
 }
 
+static void cpu_release(void);
 void PLAT_setCPUSpeed(int speed) {
-	// The closed-loop governor drives clocks via PLAT_setCPUMaxFreq (the ceiling); this discrete
-	// entry point just logs. Real ceiling writes happen in setCPUMaxFreq when we own the OS.
+	// The closed-loop governor drives clocks via PLAT_setCPUMaxFreq (the ceiling); the discrete speeds write no
+	// ceiling. MENU and POWERSAVE are minarch parking the core (in-game menu, sleep): let go of the clock floor
+	// there, or a pinned 1512 MHz floor burns through a screen-off faux-sleep. Gov_restore puts it back.
 	if (!zero_owns_os()) LOG_info("PLAT_setCPUSpeed(%d) — guest mode, not applied\n", speed);
+	else if (speed == CPU_SPEED_MENU || speed == CPU_SPEED_POWERSAVE) cpu_release();
+}
+
+// THE CLOCK FLOOR (scaling_min_freq). A ceiling alone is not enough here: the present is locked to vblank, so a
+// frame that runs past 16.7 ms halves the rate to 30 fps, the CPU then looks about half idle, and schedutil never
+// ramps back out. MEASURED 2026-12-04 on the Plus (BaseOS), Super Metroid at Aspect + Grid: ceiling 1512 MHz, live
+// clock 480-720, 29.6 fps and 63 underruns/s for good; with the floor at 936 it holds 59.2 with none. Two floors:
+//   - ZERO_GAME_FLOOR (MinUI.pak/launch.sh): the highest step at the lowest voltage, so it costs nothing per cycle.
+//     The ceiling never goes under it: a ceiling below the floor IS the trap.
+//   - the pin (PLAT_pinCPUFloor, called on a slip): from then on the floor follows the ceiling for the rest of the
+//     game, so the closed loop steps the real clock instead of whatever schedutil picked under it. Without it a
+//     slip at the base floor raises a ceiling nothing climbs to.
+static int cpu_req_khz = -1;  // the ceiling the governor asked for
+static int cpu_floor_pin = 0;
+static void cpu_apply(void) {
+	static int game_floor = -1;
+	if (game_floor < 0) { const char* e = getenv("ZERO_GAME_FLOOR"); game_floor = e ? atoi(e) : 0; }
+	int ceil_khz = cpu_req_khz < game_floor ? game_floor : cpu_req_khz;
+	int floor_khz = cpu_floor_pin ? ceil_khz : game_floor;
+	// the kernel refuses a floor above the current ceiling (and a ceiling under the current floor), so the floor
+	// goes in on both sides of the ceiling write: one of the two orders always lands
+	if (floor_khz > 0) putInt(MINFREQ_PATH, floor_khz);
+	putInt(MAXFREQ_PATH, ceil_khz);
+	if (floor_khz > 0) putInt(MINFREQ_PATH, floor_khz);
+	LOG_info("PLAT_setCPUMaxFreq: %d kHz -> scaling_max_freq %d, floor %d%s\n", cpu_req_khz, ceil_khz, floor_khz, cpu_floor_pin ? " (pinned)" : "");
+}
+
+// The core is parked: floor to the lowest step, ceiling untouched. cpu_released makes the next ceiling write
+// (Gov_restore on resume, or the governor's own re-assert) land even though the value did not change.
+static int cpu_released = 0;
+static void cpu_release(void) {
+	if (cpu_released || cpu_req_khz <= 0) return; // nothing applied yet (the launcher's minui.elf, a game still loading)
+	int low = getInt("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_min_freq");
+	if (low <= 0) return;
+	putInt(MINFREQ_PATH, low);
+	cpu_released = 1;
+	LOG_info("PLAT_setCPUSpeed: parked, floor %d\n", low);
 }
 
 void PLAT_setCPUMaxFreq(int khz) {
 	// THE THESIS, now real on our own OS: set the schedutil ceiling (scaling_max_freq); the
 	// kernel governor picks beneath it. As a guest we only log. Re-asserted ~1/s, so log on
 	// change only (thousands of identical lines otherwise).
-	static int last_khz = -1;
-	if (khz == last_khz) return;
-	last_khz = khz;
-	if (zero_owns_os()) {
-		putInt(MAXFREQ_PATH, khz);
-		LOG_info("PLAT_setCPUMaxFreq: %d kHz -> scaling_max_freq\n", khz);
-	}
+	if (khz == cpu_req_khz && !cpu_released) return;
+	cpu_released = 0;
+	cpu_req_khz = khz;
+	if (zero_owns_os()) cpu_apply();
 	else LOG_info("PLAT_setCPUMaxFreq: %d kHz — guest mode, not applied\n", khz);
+}
+
+void PLAT_pinCPUFloor(void) {
+	if (cpu_floor_pin || cpu_req_khz <= 0 || !zero_owns_os()) return;
+	cpu_floor_pin = 1;
+	cpu_apply();
 }
 
 // RG40XX H/V: the motor moved to pwm3 (PI13, muxed by the pwm3 DT node). Every board runs the RG35XX PLUS

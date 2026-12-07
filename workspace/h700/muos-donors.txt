@@ -1,0 +1,13 @@
+# muOS 2606.0 Andromeda donor images, one per board: <board> <file> <sha256 of the .img.gz from muOS hash.txt>
+# Source: MustardOS 2606.0 Andromeda public full images (muos.dev release page). tools/h700-muos/build.sh refuses any other file.
+rg28xx-h MustardOS_RG28XX-H_2606.0_ANDROMEDA-db2a3bd0.img.gz d3848af914be60576a84964967d26498a829fa3910d8f31c008d1062bd8b0f09
+rg34xx-h MustardOS_RG34XX-H_2606.0_ANDROMEDA-db2a3bd0.img.gz bb3e697fdb7c46173a7ac4c07484b3562223750e6904ffd11332c8b4a6799076
+rg34xx-sp MustardOS_RG34XX-SP_2606.0_ANDROMEDA-db2a3bd0.img.gz e0af0d2909ac72f5457fb4e593f94a3780f89f270aecc7db35d4881d4d500d59
+rg35xx-h MustardOS_RG35XX-H_2606.0_ANDROMEDA-db2a3bd0.img.gz 1c4ec46b83780d984b9316e6c59fa7d77e1cdfaeabcf2988527484a0e1ae6b0b
+rg35xx-plus MustardOS_RG35XX-PLUS_2606.0_ANDROMEDA-db2a3bd0.img.gz 1417ed2b379a246282237d373fd97c2d0be851ebc3d3887821f4a2f2b72c7a2d
+rg35xx-pro MustardOS_RG35XX-PRO_2606.0_ANDROMEDA-db2a3bd0.img.gz e0268b5b8bc66cf8950c925384ec888df5186ac2ffbcd6a34b5b6900e86a8540
+rg35xx-sp MustardOS_RG35XX-SP_2606.0_ANDROMEDA-db2a3bd0.img.gz af386567548372e55a0a3bbf7db21df059441c3fe678a057243bdcb66f8d4771
+rg40xx-h MustardOS_RG40XX-H_2606.0_ANDROMEDA-db2a3bd0.img.gz b4154328ab0ee7b0f83fe77f8aa6a86343caaf52651059b74060470c56f08649
+rg40xx-v MustardOS_RG40XX-V_2606.0_ANDROMEDA-db2a3bd0.img.gz 834e559dc67c80f2ce7a5f37ce5c82a53c183b76add36c027e45bc29a3eeced9
+rgcubexx-h MustardOS_RGCUBEXX-H_2606.0_ANDROMEDA-db2a3bd0.img.gz 9515e0a5562c83f846050ab1e11253eb8454268aa7d3bae82b3d5a054130ea63
+rgsp MustardOS_RGSP_2606.0_ANDROMEDA-db2a3bd0.img.gz 35e5886a307a7a61263b437dbb5cee3ded6a5e623fe8aaea0e1e11b131a77c7d

@@ -4,7 +4,7 @@
 # + bz2 (~3.9 MB of cold card reads at every boot, Plus, block_dump) for plain-text rendering. HarfBuzz only shapes
 # complex scripts (Arabic, Indic, Thai), which MinUI's font does not cover anyway. The card payload's lib folder is
 # first on the menu's LD_LIBRARY_PATH, so this one wins over muOS's.
-#   sh workspace/h700/sdl2_ttf/build.sh <cache dir>      -> <cache dir>/libSDL2_ttf-2.0.so.0
+#   sh workspace/h700/sdl2_ttf/build.sh <cache dir>      -> <cache dir>/libSDL2_ttf-2.0.so.0 and <cache dir>/LICENSES/SDL2_ttf/
 set -e
 CACHE=$1
 TAR=SDL2_ttf-2.22.0.tar.gz; SUM=d48cbd1ce475b9e178206bf3b72d56b66d84d44f64ac05803328396234d67723
@@ -30,4 +30,9 @@ if ${CC%gcc}readelf -d /w/libSDL2_ttf-2.0.so.0.part | grep NEEDED | grep -v -q -
 fi
 mv /w/libSDL2_ttf-2.0.so.0.part /w/libSDL2_ttf-2.0.so.0   # atomic: no half copy in the cache
 '
+# license texts for the card's .system/LICENSES: SDL_ttf's own, and the bundled FreeType's (linked in)
+mkdir -p "$CACHE/LICENSES/SDL2_ttf"
+for _f in LICENSE.txt external/freetype/LICENSE.TXT external/freetype/docs/FTL.TXT; do
+	tar xzf "$CACHE/$TAR" -O "SDL2_ttf-2.22.0/$_f" > "$CACHE/LICENSES/SDL2_ttf/$(echo "$_f" | sed 's|external/freetype/\(docs/\)*|freetype-|')"
+done
 echo "built $CACHE/libSDL2_ttf-2.0.so.0"

@@ -2928,6 +2928,26 @@ static uint16_t effect_dim(uint16_t pixel, unsigned keep) {
 	       ((((pixel & 0x07e0) * keep) >> 8) & 0x07e0);
 }
 
+// One source row resampled to output width (horizontal seams blended), cached in one of two slots: an output
+// row needs at most two source rows (the vertical seam), and consecutive output rows reuse them.
+static const uint16_t* effect_hrow(const void* src, uint32_t sp, uint32_t row, uint32_t keep,
+		uint16_t* slots, uint32_t* tag, const uint16_t* xa, const uint16_t* xb,
+		const uint8_t* xm, uint32_t dw) {
+	if (tag[0] == row) return slots;
+	if (tag[1] == row) return slots + dw;
+	unsigned slot = tag[0] == keep ? 1 : 0;
+	uint16_t* out = slots + (size_t)slot * dw;
+	const uint16_t* a = (const void*)((const uint8_t*)src + (size_t)row * sp);
+	// Branch-free: a zero mix returns the first pixel exactly, and xb == xa there, so nothing reads past the row.
+	for (uint32_t x = 0; x < dw; x++) out[x] = effect_mix(a[xa[x]], a[xb[x]], xm[x]);
+	tag[slot] = row;
+	return out;
+}
+
+// Output is identical, pixel for pixel, to sampling every destination pixel on its own (scaler_effect_test
+// keeps that version as the reference). The work is not: most output rows repeat the one above, so each source
+// row is resampled once and repeats are copied. The per-pixel version cost about 17 ms a frame on the H700 at
+// 640x480 (MEASURED 2026-12-04, RG35XX Plus: NES/SNES/GBA Aspect + Grid ran 29.6 fps with the audio ring empty).
 static void scale_effect_output(void* src, void* dst, uint32_t sw, uint32_t sh,
 		uint32_t sp, uint32_t dw, uint32_t dh, uint32_t dp,
 		unsigned integer_scale, int grid, unsigned strength) {
@@ -2949,35 +2969,46 @@ static void scale_effect_output(void* src, void* dst, uint32_t sw, uint32_t sh,
 	uint32_t prescale = px > py ? px : py;
 	uint32_t period = px < py ? px : py;
 	if (period < 2) period = 2;
-	EffectSample xmap[dw];
+	uint16_t xa[dw], xb[dw];
+	uint8_t xm[dw];
 	for (uint32_t x = 0; x < dw; x++) {
-		if (integer_scale) xmap[x] = (EffectSample){x / integer_scale, 0};
-		else xmap[x] = effect_sample(x, sw, dw, prescale);
+		EffectSample s = integer_scale ? (EffectSample){x / integer_scale, 0} :
+		                                 effect_sample(x, sw, dw, prescale);
+		xa[x] = s.first;
+		xb[x] = s.mix ? s.first + 1 : s.first;
+		xm[x] = s.mix;
 	}
 	unsigned edge = 256 - (102 >> strength);
 	unsigned corner = 256 - (154 >> strength);
+	uint16_t slots[2 * dw], seam[dw];
+	uint32_t tag[2] = {UINT32_MAX, UINT32_MAX};
+	// The last finished output row of each kind (plain, dimmed line) that came from one unblended source row.
+	const uint16_t* done[2] = {NULL, NULL};
+	uint32_t done_row[2] = {0, 0};
 	for (uint32_t y = 0; y < dh; y++) {
 		EffectSample sy = integer_scale ? (EffectSample){y / integer_scale, 0} :
 		                                      effect_sample(y, sh, dh, prescale);
-		const uint16_t* a = (const void*)((const uint8_t*)src + (size_t)sy.first * sp);
-		const uint16_t* b = sy.mix ? (const void*)((const uint8_t*)a + sp) : a;
 		uint16_t* d = (void*)((uint8_t*)dst + (size_t)y * dp);
-		int line = (y % period == period - 1);
-		uint32_t column = 0;
-		for (uint32_t x = 0; x < dw; x++) {
-			EffectSample sx = xmap[x];
-			uint16_t p = a[sx.first];
-			if (sx.mix) p = effect_mix(p, a[sx.first + 1], sx.mix);
-			if (sy.mix) {
-				uint16_t q = b[sx.first];
-				if (sx.mix) q = effect_mix(q, b[sx.first + 1], sx.mix);
-				p = effect_mix(p, q, sy.mix);
-			}
-			int vertical = grid && column == 0;
-			if (line || vertical) p = effect_dim(p, line && vertical ? corner : edge);
-			d[x] = p;
-			if (++column == period) column = 0;
+		int line = grid >= 0 && (y % period == period - 1); // grid < 0: no pattern at all (scaler_fit)
+		if (!sy.mix && done[line] && done_row[line] == sy.first) {
+			memcpy(d, done[line], (size_t)dw * 2);
+			continue;
 		}
+		const uint16_t* base = effect_hrow(src, sp, sy.first, sy.first + 1, slots, tag, xa, xb, xm, dw);
+		if (sy.mix) {
+			const uint16_t* below = effect_hrow(src, sp, sy.first + 1, sy.first, slots, tag, xa, xb, xm, dw);
+			for (uint32_t x = 0; x < dw; x++) seam[x] = effect_mix(base[x], below[x], sy.mix);
+			base = seam;
+		}
+		if (line) {
+			for (uint32_t x = 0; x < dw; x++) d[x] = effect_dim(base[x], edge);
+			if (grid > 0) for (uint32_t x = 0; x < dw; x += period) d[x] = effect_dim(base[x], corner);
+		}
+		else {
+			memcpy(d, base, (size_t)dw * 2);
+			if (grid > 0) for (uint32_t x = 0; x < dw; x += period) d[x] = effect_dim(base[x], edge);
+		}
+		if (!sy.mix) { done[line] = d; done_row[line] = sy.first; }
 	}
 }
 
@@ -2991,6 +3022,7 @@ EFFECT_SCALER(name, scale, grid, 0) \
 EFFECT_SCALER(name##50, scale, grid, 1) \
 EFFECT_SCALER(name##25, scale, grid, 2)
 EFFECT_FAMILY(scale_fit_line, 0, 0)
+EFFECT_SCALER(scale_fit_plain, 0, -1, 0)
 EFFECT_FAMILY(scale_fit_grid, 0, 1)
 EFFECT_FAMILY(scale5x_line, 5, 0)
 EFFECT_FAMILY(scale6x_line, 6, 0)
@@ -2999,6 +3031,8 @@ EFFECT_FAMILY(scale5x_grid, 5, 1)
 EFFECT_FAMILY(scale6x_grid, 6, 1)
 #undef EFFECT_FAMILY
 #undef EFFECT_SCALER
+
+scaler_t scaler_fit(void) { return scale_fit_plain; }
 
 scaler_t scaler_effect(int scale, int grid, unsigned strength) {
 	if (strength > 2 || scale < -1 || scale > 6) return NULL;

@@ -150,7 +150,7 @@ enum {
 };
 
 SDL_Surface* GFX_init(int mode);
-#define GFX_resize PLAT_resizeVideo // (int w, int h, int pitch);
+SDL_Surface* GFX_resize(int w, int h, int pitch); // PLAT_resizeVideo, and keeps the API's own screen pointer current
 #define GFX_setScaleClip PLAT_setVideoScaleClip // (int x, int y, int width, int height)
 #define GFX_setNearestNeighbor PLAT_setNearestNeighbor // (int enabled)
 #define GFX_setSharpness PLAT_setSharpness // (int sharpness)
@@ -425,6 +425,7 @@ void PLAT_powerOff(void);
 	
 void PLAT_setCPUSpeed(int speed); // enum (now sets the scaling_max_freq cap under schedutil)
 void PLAT_setCPUMaxFreq(int khz);
+void PLAT_pinCPUFloor(void); // the game slipped: hold the clock AT the ceiling from here on (h700; weak no-op elsewhere)
 // Silence the DAC across audio open/close. Analog transients (the audible POP) happen when
 // the codec is enabled or torn down; platforms with a hardware mute implement this, all
 // others get the weak no-op in api.c.

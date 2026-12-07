@@ -34,6 +34,9 @@ static SDL_Surface* GFX_resize(int w, int h, int p) {
 // software effect scalers (the fallback when MMA allocation fails), 1 is the shipping path.
 static int fx_overlay_available = 0;
 static int fx_wanted(void) { return fx_overlay_available && next_effect > EFFECT_NONE; }
+// h700 only: 0 is the DE layer (scales any surface to the panel), 1 is the fbdev present (BaseOS), which cannot.
+static int present_unscaled = 0;
+int PLAT_presentIsUnscaled(void) { return present_unscaled; }
 #include "platform-scaler.inc"
 #define GFX_getScaler PLAT_getScaler
 // These are extracted verbatim at test time, never copied implementations.
@@ -114,6 +117,29 @@ int main(void) {
 		run(160, 144, 10.0 / 9, SCALE_NATIVE, effect);
 		assert(renderer.scale == 3 && screen->w == 640 && screen->h == 480);
 	}
+#if defined(GOV_PLATFORM_H700)
+	// The fbdev present copies pixel for pixel, so with NO effect every scaled mode must still land on a
+	// panel-sized surface through the plain fit scaler. An oversized one loses its right and bottom edges.
+	present_unscaled = 1;
+	run(160, 144, 10.0 / 9, SCALE_ASPECT, EFFECT_NONE);
+	assert(screen->w == 640 && screen->h == 480 && renderer.scale == -1);
+	assert(renderer.dst_w == 533 && renderer.dst_h == 480 && renderer.dst_x == 53);
+	assert(renderer.blit == (void*)scaler_fit());
+	check_menu(160, 144);
+	run(256, 240, 64.0 / 49, SCALE_ASPECT, EFFECT_NONE); // the NES case measured on the Plus
+	assert(screen->w == 640 && screen->h == 480 && renderer.dst_w <= 640 && renderer.dst_h == 480);
+	assert(renderer.blit == (void*)scaler_fit());
+	check_menu(256, 240);
+	run(240, 160, 1.5, SCALE_ASPECT, EFFECT_NONE);
+	assert(screen->w == 640 && screen->h == 480 && renderer.dst_w == 640 && renderer.dst_h == 426);
+	run(256, 224, 4.0 / 3, SCALE_FULLSCREEN, EFFECT_NONE);
+	assert(screen->w == 640 && screen->h == 480 && renderer.dst_w == 640 && renderer.dst_h == 480);
+	assert(renderer.blit == (void*)scaler_fit());
+	run(160, 144, 10.0 / 9, SCALE_NATIVE, EFFECT_NONE); // Native stays an integer scaler
+	assert(renderer.scale == 3 && screen->w == 640 && screen->h == 480);
+	assert(renderer.blit != (void*)scaler_fit());
+	present_unscaled = 0;
+#endif
 	free(surface.pixels);
 	puts("scaler integration: Native/Aspect/Fullscreen, toggles, menu + thumbnail passed");
 	return 0;

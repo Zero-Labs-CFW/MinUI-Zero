@@ -567,7 +567,9 @@ radio_up(){ command -v rfkill >/dev/null 2>&1 && rfkill unblock wifi 2>/dev/null
 		# does: muOS's own loader (it knows the per-board quirks), else our rootfs's rcS module.
 		if [ -x /opt/muos/script/device/network.sh ]; then /opt/muos/script/device/network.sh load >/dev/null 2>&1
 		elif [ -f /lib/modules/4.9.170/kernel/drivers/net/wireless/rtl8821cs/8821cs.ko ]; then
-			insmod /lib/modules/4.9.170/kernel/drivers/net/wireless/rtl8821cs/8821cs.ko >/dev/null 2>&1; fi
+			insmod /lib/modules/4.9.170/kernel/drivers/net/wireless/rtl8821cs/8821cs.ko >/dev/null 2>&1
+		# BaseOS keeps its modules flat in /lib/modules (the Plus, BaseOS 1.5.4, 2026-12-04)
+		elif [ -n "$BASEOS" ] && [ -f /lib/modules/8821cs.ko ]; then insmod /lib/modules/8821cs.ko >/dev/null 2>&1; fi
 		# a real power-on re-enumerates the USB radio; give the interfaces time to appear
 		i=0; while [ ! -e "/sys/class/net/$STA_IF" ] && [ "$i" -lt 15 ]; do sleep 1; i=$((i+1)); done
 	fi
@@ -624,6 +626,7 @@ teardown(){ [ -n "${BPID:-}" ] && { kill "$BPID" 2>/dev/null; wait "$BPID" 2>/de
 # Dev cards run a net-keeper that bounces wlan0 when the gateway is unreachable for 60 s; our join
 # removes the gateway on purpose. This flag tells it to stand down until teardown clears it.
 BUSY=/tmp/dsync-radio-busy
+export DSYNC_OWNER=$$   # sync-net.sh muos_resume: only the run that owns the busy marker thaws the monitors
 if [ "${DSYNC_LIB:-0}" != 1 ]; then
 printf '%s\n' "$$" > "$BUSY"
 # A signal trap RETURNS into the script unless it exits, so `trap teardown TERM` used to tear the radio

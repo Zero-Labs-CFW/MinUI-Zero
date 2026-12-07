@@ -11,9 +11,14 @@
 #                                 no RTL8821CS; muOS gives it its own device with network 0). Only known after a load,
 #                                 and never while a connect is still running. BOARD_ROOT prefixes every path (tests).
 # <device> defaults to $DEVICE (the muOS board name without "rg35xx-"; the full id works too). An unknown board
-# prints nothing and exits 1, so callers keep their own default.
+# prints nothing and exits 1, so callers keep their own default. BaseOS target ids (rg35xxplus, rg40xxh, rgcubexx,
+# ..., the BASEOS_TARGET its frontend-session exports, also NextUI's DEVICE ids) name the same rows.
 T=${BOARDS_TXT:-$(dirname "$0")/../boards.txt}
-row() { awk -v d="$1" '$1 !~ /^#/ && NF >= 11 && ($1 == d || $1 == "rg35xx-" d) { print; exit }' "$T" 2>/dev/null; }
+tid() { case "$1" in
+	rg35xxplus) echo plus ;; rg35xxh) echo h ;; rg35xxpro) echo pro ;; rg35xxsp) echo sp ;;
+	rg40xxh) echo rg40xx-h ;; rg40xxv) echo rg40xx-v ;; rgcubexx) echo rgcubexx-h ;; rg28xx) echo rg28xx-h ;;
+	rg34xx) echo rg34xx-h ;; rg34xxsp) echo rg34xx-sp ;; *) echo "$1" ;; esac; }
+row() { awk -v d="$(tid "$1")" '$1 !~ /^#/ && NF >= 11 && ($1 == d || $1 == "rg35xx-" d) { print; exit }' "$T" 2>/dev/null; }
 case "$1" in
 	ids) awk '$1 !~ /^#/ && NF >= 11 { print $1 }' "$T" 2>/dev/null ;;
 	ntypes) awk '$1 !~ /^#/ && NF >= 11 && $2 + 1 > n { n = $2 + 1 } END { print n + 0 }' "$T" 2>/dev/null ;;
@@ -21,6 +26,7 @@ case "$1" in
 	radio)
 		R=${BOARD_ROOT:-}; C=$R/opt/muos/device/config
 		[ "$(cat "$C/board/network" 2>/dev/null)" = 0 ] && { echo none; exit 1; }
+		case "${BASEOS_WIFI:-}" in 0|false) echo none; exit 1 ;; esac   # BaseOS's target says so (0 or 1, exported by its frontend-session)
 		m=$(cat "$C/network/name" 2>/dev/null)
 		if [ ! -d "$R/sys/class/net/wlan0" ] && [ ! -d "$R/sys/bus/mmc/devices/mmc2:0001" ] && [ -n "$m" ] &&
 			grep -qw "^$m" "$R/proc/modules" 2>/dev/null && ! pgrep -f 'muos/script/.*network\.sh' >/dev/null 2>&1; then

@@ -95,7 +95,7 @@ export ZERO_AUDIO_SERVO=1
 # minui.txt. It sat at the card root until 2026-09-28, where every user saw it next to Roms.
 LOG="$LOGS_PATH/minui-zero.log"
 mkdir -p "$LOGS_PATH" 2>/dev/null
-: > "$LOG" 2>/dev/null
+true > "$LOG" 2>/dev/null
 rm -f "$SDCARD_PATH/minui-zero.log" 2>/dev/null # the old card-root copy on cards upgraded from before the move (code review, 2026-10-05)
 # what card-update.sh and the hand-off at the top said, held in /tmp until the log was truncated above
 cat /tmp/card-update.out >> "$LOG" 2>/dev/null; rm -f /tmp/card-update.out
@@ -206,7 +206,7 @@ fi
 # do not accumulate; known junk names only, never a user file (parity with the Brick launcher, 2026-09-22).
 # The deep sweep waits 15 s and until no game runs, niced, so it never competes with the menu or a launch.
 rm -f "$SDCARD_PATH/.DS_Store" "$SDCARD_PATH"/._* 2>/dev/null
-( sleep 15; while pidof minarch.elf >/dev/null 2>&1; do sleep 30; done; nice -n 19 find "$ROMS_PATH" "$BIOS_PATH" "$SAVES_PATH" "$SDCARD_PATH/Collections" \( -name "._*" -o -name ".DS_Store" -o -name "Thumbs.db" -o -name "ehthumbs.db" -o -name "desktop.ini" \) -exec rm -f {} + 2>/dev/null ) &
+( sleep 15; while grep -qsx minarch.elf /proc/[0-9]*/comm; do sleep 30; done; nice -n 19 find "$ROMS_PATH" "$BIOS_PATH" "$SAVES_PATH" "$SDCARD_PATH/Collections" \( -name "._*" -o -name ".DS_Store" -o -name "Thumbs.db" -o -name "ehthumbs.db" -o -name "desktop.ini" \) -exec rm -f {} + 2>/dev/null ) &
 
 # NOTE: an "efficiency" kill of muOS idle daemons (lowpower/keepalive/muhotkey/activity) lived here
 # but was removed (2026-08-06). It was an UNMEASURED optimization — the thesis is "earn it by
@@ -266,7 +266,13 @@ echo "audio: codec restored ($([ -f "$CODEC_SNAP" ] && echo snapshot || echo als
 echo schedutil > /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null
 # 1512 MHz ceiling for the menu and tools (startup.sh already set it at boot; minarch writes lower ceilings
 # per game on top). The SP/Pro/40XX trees list 1608/1704 MHz, past verified stock (audit 2026-09-25).
-echo 1512000 > /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null
+# Also run after every game: a slip pins the clock floor at the ceiling (platform.c PLAT_pinCPUFloor) and the
+# game leaves both behind. The menu idles at the lowest step with the full range above it.
+_cpu_restore() {
+	cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_min_freq > /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq 2>/dev/null
+	echo 1512000 > /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null
+}
+_cpu_restore
 echo "governor: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null)" >> "$LOG"
 echo "cpu ceiling: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null) of $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_frequencies 2>/dev/null)" >> "$LOG"
 # GPU ceiling 648 MHz, the Plus tree's top: the H/Pro/SP/40XX trees add 756 MHz at 1.000 V (see the module.sh
@@ -598,7 +604,7 @@ wait_for_system() {
 AUTO_RESUME="$SHARED_USERDATA_PATH/.minui/auto_resume.txt"
 if [ -f "$AUTO_RESUME" ]; then
 	_rel=$(head -1 "$AUTO_RESUME" 2>/dev/null)
-	_rom="$SDCARD_PATH$_rel"
+	_rom="/mnt/SDCARD$_rel"   # the compiled SDCARD_PATH (platform.h): minarch strips that prefix, and the link exists by now
 	# The tag as getEmuName (utils.c) reads it: the first folder under Roms, the part inside its last
 	# "(...)", else the whole name (bare "Roms/GB/"). Never the rom's own subfolder: a game in
 	# "Roms/Game Boy Advance (GBA)/Hacks (GB)/" belongs to GBA.
@@ -619,6 +625,7 @@ if [ -f "$AUTO_RESUME" ]; then
 		zero_rotate_prev_log "$_pak"
 		sh "$_pak" "$_rom" >> "$LOG" 2>&1
 		echo "boot-to-game exited rc=$?" >> "$LOG"
+		_cpu_restore
 		[ -f /tmp/poweroff ] && { echo "poweroff requested (boot-to-game)" >> "$LOG"; power_off; }
 	else
 		echo "boot-to-game: left for the launcher (rel=$_rel tag=$_tag)" >> "$LOG"
@@ -659,6 +666,7 @@ while : ; do
 		zero_rotate_prev_log_cmd "$CMD"
 		sh -c "$CMD"
 		echo "game exited rc=$?" >> "$LOG"
+		_cpu_restore
 		apply_volume   # ...nor back into the menu if the game was killed while muted
 		save_clock; sync
 		[ -f /tmp/poweroff ] && { echo "poweroff requested (in-game)" >> "$LOG"; power_off; }

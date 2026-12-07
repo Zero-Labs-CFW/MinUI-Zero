@@ -13,17 +13,32 @@
 # this path.
 # Things the OS layer owns and this script must NOT duplicate: wifi, ssh, kernel modules, mounts.
 
+# BaseOS (pvaibhav/BaseOS) runs this as its generic frontend (card System/launch_frontend.sh). It owns the
+# loader, kernel, display config, radio bring-up and the power cut; everything BaseOS-only below keys on this.
+BASEOS=; [ -f /etc/baseos-release ] && BASEOS=1
+export BASEOS # paks and tools key on it too (Settings, Device Sync, File Transfer)
+
 # --- where is the card? muOS mounts it at /mnt/mmc; a bare OS layer may use /mnt/sdcard --------
 if [ -d /mnt/mmc/.system/h700 ]; then
-	export SDCARD_PATH="/mnt/mmc"
+	SDCARD_PATH="/mnt/mmc"
 elif [ -d /mnt/sdcard/.system/h700 ]; then
-	export SDCARD_PATH="/mnt/sdcard"
+	SDCARD_PATH="/mnt/sdcard"
 else
 	# last resort: resolve from our own location, so an unknown mount point still works
-	export SDCARD_PATH="$(cd "$(dirname "$0")/../../../.." 2>/dev/null && pwd)"
+	SDCARD_PATH="$(cd "$(dirname "$0")/../../../.." 2>/dev/null && pwd)"
 fi
+# The binaries are built for /mnt/SDCARD (platform.h), the scene's canonical card path that community paks
+# hardcode too (NextUI HOOKS.md). BaseOS links it to its mount; elsewhere link it here, only when the name is free.
+# Every path below then uses it, so a rom path handed to minarch matches the prefix it strips.
+[ -e /mnt/SDCARD ] || ln -s "$SDCARD_PATH" /mnt/SDCARD 2>/dev/null
+[ -d /mnt/SDCARD/.system/h700 ] && SDCARD_PATH="/mnt/SDCARD"
+export SDCARD_PATH
 
 export PLATFORM="h700"
+
+# Respawn guard for the background jobs below. BaseOS's init starts this script again if it ever exits or dies, and a
+# job left from the previous run must not start a second copy. /tmp/zero-<job>.pid holds a running job's pid.
+_running() { _rp=$(cat "/tmp/zero-$1.pid" 2>/dev/null); [ -n "$_rp" ] && kill -0 "$_rp" 2>/dev/null; }
 
 # devmode flag: accept both "devmode" and "devmode.txt" at the card root, matching every other
 # card-root flag (flagExists in C does the same). Dev mode = stay-awake + SSH.
@@ -45,16 +60,33 @@ find "$SDCARD_PATH/.fseventsd" -type f ! -name no_log -exec rm -f {} + 2>/dev/nu
 rm -f "$SDCARD_PATH/.DS_Store" "$SDCARD_PATH"/._* 2>/dev/null
 # the & belongs OUTSIDE the subshell: inside it backgrounded only the find, and the sleep 15 ran in the
 # foreground of every boot (menu-ready 7 s -> 22 s on the Brick and Smart Pro, 2026-09-22)
-( sleep 15; while pidof minarch.elf >/dev/null 2>&1; do sleep 30; done; nice -n 19 find "$ROMS_PATH" "$BIOS_PATH" "$SAVES_PATH" "$SDCARD_PATH/Collections" \( -name "._*" -o -name ".DS_Store" -o -name "Thumbs.db" -o -name "ehthumbs.db" -o -name "desktop.ini" \) -exec rm -f {} + 2>/dev/null ) &
+_running sweep || { ( sleep 15; while grep -qsx minarch.elf /proc/[0-9]*/comm; do sleep 30; done; nice -n 19 find "$ROMS_PATH" "$BIOS_PATH" "$SAVES_PATH" "$SDCARD_PATH/Collections" \( -name "._*" -o -name ".DS_Store" -o -name "Thumbs.db" -o -name "ehthumbs.db" -o -name "desktop.ini" \) -exec rm -f {} + 2>/dev/null ) &
+	echo $! > /tmp/zero-sweep.pid; }
 export CHEATS_PATH="$SDCARD_PATH/Cheats"
 export USERDATA_PATH="$SDCARD_PATH/.userdata/$PLATFORM"
 export SHARED_USERDATA_PATH="$SDCARD_PATH/.userdata/shared"
 export LOGS_PATH="$USERDATA_PATH/logs"
+# BaseOS: HOME on the card, as NextUI does (nextui/main MinUI.pak/launch.sh:21) and every emu pak here already does
+# for its own process, so anything that writes under HOME (an .asoundrc, a tool's dotfile) lands on the writable
+# card. BaseOS's dropbear is its own process with its own HOME; Zero's card dropbear (/root/.ssh) never runs there.
+[ -n "$BASEOS" ] && export HOME="$USERDATA_PATH"
 # zero_rotate_prev_log, zero_rotate_prev_log_cmd and zero_boot_receipt: one copy for every platform. A card without
 # it (a partial deploy) gets do-nothing stand-ins: no rotation or receipt, and no "not found" on every launch.
 if [ -f "$SDCARD_PATH/.system/res/zero-log.sh" ]; then . "$SDCARD_PATH/.system/res/zero-log.sh"
 else zero_rotate_prev_log() { :; }; zero_rotate_prev_log_cmd() { :; }; zero_boot_receipt() { :; }; fi
 export DATETIME_PATH="$SHARED_USERDATA_PATH/datetime.txt"
+# Time zone on BaseOS is BaseOS's own setting (timedatectl: /data/timezone, applied system-wide at every boot),
+# picked in Settings > Date & Time. Nothing exports TZ here, so the menu, games and tools all read that one zone.
+# A "timezone" file (or timezone.txt) at the card root is a SEED, the name tg5040 uses: a zone name such as
+# America/New_York, handed to BaseOS once and then removed so it cannot overrule a later pick in Settings. A name
+# BaseOS rejects stays on the card untouched.
+if [ -n "$BASEOS" ]; then
+	TZ_SEED="$SDCARD_PATH/timezone"
+	[ -f "$TZ_SEED" ] || TZ_SEED="$SDCARD_PATH/timezone.txt"
+	if [ -f "$TZ_SEED" ]; then
+		timedatectl set-timezone "$(head -1 "$TZ_SEED" | tr -d ' \t\r\n')" 2>/dev/null && rm -f "$TZ_SEED"
+	fi
+fi
 
 # plus vs h are near-twins and the board name is how we tell them apart. Resolution order matters:
 #   1. .system/h700/board, written into the payload by the image build. The image is per-device, so
@@ -63,12 +95,42 @@ export DATETIME_PATH="$SHARED_USERDATA_PATH/datetime.txt"
 #   3. plus, as a last resort.
 # There is deliberately NO device-tree fallback: this board reports "sun50iw9" for both models, so
 # any match against it is a coin flip that reads as certainty (2026-08-27).
+# On BaseOS none of those exist and one payload serves every board, so BaseOS's own target id (BASEOS_TARGET,
+# exported from /etc/baseos-release by its frontend-session) is the only source. bin/board takes it as is and names
+# its row, whose id (without "rg35xx-", as gen-boards.sh writes it) is what platform.c matches exactly. No guess and
+# no Plus fallback there: an unknown target keeps its own name, and the check after the log is open says so loudly.
+# BaseOS boots each board's stock device tree, not our image's panel timings, so the boards.txt hz column (measured
+# on our image) does not apply: the rate is NextUI's per-target table instead (nextui/main
+# workspace/h700/platform/platform.c:202-212, DTB-derived or measured on stock timings). The Plus agrees with
+# gate 0: fbset 59.257 against NextUI 59.256. An unknown target paces at the boards.txt default below.
 DEVICE=""
-[ -f "$SYSTEM_PATH/board" ] && DEVICE=$(cat "$SYSTEM_PATH/board" 2>/dev/null | tr -d ' \n')
-if [ -z "$DEVICE" ] && [ -f /opt/muos/device/config/board/name ]; then
-	DEVICE=$(sed 's/^rg35xx-//' /opt/muos/device/config/board/name 2>/dev/null)
+_bhz=
+if [ -n "$BASEOS" ]; then
+	_bt=${BASEOS_TARGET:-$(sed -n 's/^BASEOS_TARGET=//p' /etc/baseos-release 2>/dev/null)}
+	_bt=$(echo "$_bt" | tr -d '"' | tr 'A-Z' 'a-z')
+	DEVICE=$(sh "$SYSTEM_PATH/bin/board" id "$_bt" 2>/dev/null)
+	DEVICE=${DEVICE#rg35xx-}
+	[ -n "$DEVICE" ] || DEVICE=${_bt:-unknown}
+	case "$_bt" in   # nextui/main workspace/h700/platform/platform.c line per value
+		rg28xx)     _bhz=57.7317 ;;   # :202
+		rg34xx)     _bhz=59.155 ;;    # :203
+		rg34xxsp)   _bhz=59.5691 ;;   # :204
+		rg35xxplus) _bhz=59.256 ;;    # :205
+		rg35xxh)    _bhz=59.032 ;;    # :206
+		rg35xxpro)  _bhz=59.032 ;;    # :207
+		rg35xxsp)   _bhz=59.524 ;;    # :208
+		rg40xxh)    _bhz=59.710 ;;    # :209
+		rg40xxv)    _bhz=59.7104 ;;   # :210
+		rgcubexx)   _bhz=59.593 ;;    # :211
+		rgsp)       _bhz=59.5691 ;;   # :212
+	esac
+else
+	[ -f "$SYSTEM_PATH/board" ] && DEVICE=$(cat "$SYSTEM_PATH/board" 2>/dev/null | tr -d ' \n')
+	if [ -z "$DEVICE" ] && [ -f /opt/muos/device/config/board/name ]; then
+		DEVICE=$(sed 's/^rg35xx-//' /opt/muos/device/config/board/name 2>/dev/null)
+	fi
+	[ -n "$DEVICE" ] || DEVICE=plus
 fi
-[ -n "$DEVICE" ] || DEVICE=plus
 export DEVICE
 
 export LD_LIBRARY_PATH="$SYSTEM_PATH/lib:/usr/lib:/lib:$LD_LIBRARY_PATH"
@@ -76,9 +138,14 @@ export PATH="$SYSTEM_PATH/bin:$PATH"
 # SDL2 here has exactly one video driver ("mali"); the launcher presents through the DE layer, so
 # the dummy driver is correct and keeps SDL from initialising a GL context we never use.
 export SDL_VIDEODRIVER=dummy
+# BaseOS: present through fb0 (platform.c's fbdev path), the interface BaseOS itself draws with, so Zero sends
+# no display-engine config to a host that owns it. The DE layer is an A/B for later, on measurement.
+[ -n "$BASEOS" ] && export ZERO_H700_FB=1
 # DEVICE properties, so they live here rather than being repeated by all 15 emu paks (2026-08-26).
-# Panel refresh per board: the hz column of boards.txt (rates and their provenance live there).
-_hz=$(sh "$SYSTEM_PATH/bin/board" hz 2>/dev/null)
+# Panel refresh per board: the hz column of boards.txt (rates and their provenance live there), or on BaseOS the
+# per-target rate set with DEVICE above.
+_hz=$_bhz
+[ -n "$_hz" ] || _hz=$(sh "$SYSTEM_PATH/bin/board" hz 2>/dev/null)
 export MINARCH_PANEL_FPS=${_hz:-59.9777}   # an unknown board paces as the Plus
 # Occupancy servo (DRC on ring fill, as RetroArch/NextUI do): required on every platform since the
 # ring was resized and the loop became video-clocked (2026-10-03). Without it a few ppm of
@@ -90,7 +157,15 @@ export SDL_AUDIODRIVER=alsa
 
 mkdir -p "$LOGS_PATH" "$SAVES_PATH" "$SHARED_USERDATA_PATH/.minui" "$USERDATA_PATH" 2>/dev/null
 LOG="$LOGS_PATH/launch.txt"
-: > "$LOG" 2>/dev/null
+true > "$LOG" 2>/dev/null
+# Loud on purpose: a DEVICE no boards.txt row matches runs the Plus layout and flags (no lid, no deep sleep) in
+# every binary (platform.c h700_board). bin/board also accepts the "rg35xx-" form, which the C lookup does not.
+if [ -z "$(sh "$SYSTEM_PATH/bin/board" id "$DEVICE" 2>/dev/null)" ] || [ "${DEVICE#rg35xx-}" != "$DEVICE" ]; then
+	echo "!!! BOARD UNKNOWN: DEVICE=$DEVICE (BASEOS_TARGET=${BASEOS_TARGET:-none}) matches no boards.txt row; running with the Plus defaults !!!" >> "$LOG"
+	echo "!!! BOARD UNKNOWN: DEVICE=$DEVICE (BASEOS_TARGET=${BASEOS_TARGET:-none}) !!!" >&2
+else
+	echo "board: $DEVICE${BASEOS:+ (BaseOS target ${BASEOS_TARGET:-?})}" >> "$LOG"
+fi
 
 # --- board pins the Plus kernel does not own -------------------------------------------------------
 # Same block as tools/h700-strip/minui-frontend.sh (keep them in sync; the full register citations live
@@ -130,9 +205,16 @@ _pin() { # <gpio> <low|high>
 	fi
 }
 # the board's pins column in boards.txt (RG40XX H/V: 133 and 263 low; RG35XX SP: 210 high)
-for _p in $(sh "$SYSTEM_PATH/bin/board" pins 2>/dev/null | tr , ' '); do
+# Not on BaseOS: it boots each board's own stock kernel and device tree, which set these pins themselves (the reason
+# this block exists is that our image runs the Plus kernel on every board). Unverified per board there.
+[ -n "$BASEOS" ] || for _p in $(sh "$SYSTEM_PATH/bin/board" pins 2>/dev/null | tr , ' '); do
 	[ "$_p" = - ] || _pin "${_p%%:*}" "${_p#*:}"
 done
+# BaseOS, RGB LED boards: the stock kernel leaves the LED MCU powered, so drop its rail (axp2202 mcu_pwr) and the
+# LEDs stay dark, the LEDs-off default. 0 is off: NextUI's bin/suspend cuts the same rail with 0 so the LEDs go
+# dark in sleep (nextui/main skeleton/SYSTEM/h700/bin/suspend:22-24). The Plus has no such node (gate 0).
+_mcu=/sys/class/power_supply/axp2202-battery/mcu_pwr
+[ -n "$BASEOS" ] && [ -e "$_mcu" ] && { echo 0 > "$_mcu" 2>/dev/null; echo "leds: mcu_pwr $(cat "$_mcu" 2>/dev/null)" >> "$LOG"; }
 
 # --- clock: the board has no battery-backed RTC, so a cold boot starts in 1970 ----------------
 if [ "$(date +%Y)" -lt 2025 ] && [ -f "$DATETIME_PATH" ]; then
@@ -144,9 +226,15 @@ fi
 # pipewire.sh, which races that read and loses often enough to boot dead silent (found live
 # 2026-08-06). Do it here, synchronously, before anything reads. Absent on a non-muOS OS layer,
 # which is fine: alsactl restore with no state file is a no-op.
-for _st in /opt/muos/device/control/asound.state /var/lib/alsa/asound.state; do
-	[ -f "$_st" ] && { alsactl -U -f "$_st" restore >/dev/null 2>&1; break; }
-done
+# BaseOS sets no mixer and has no state file: route by control name instead (bin/codec-route; the speaker
+# switch stays BaseOS's), then apply_volume below sets the level.
+if [ -n "$BASEOS" ]; then
+	sh "$SYSTEM_PATH/bin/codec-route"
+else
+	for _st in /opt/muos/device/control/asound.state /var/lib/alsa/asound.state; do
+		[ -f "$_st" ] && { alsactl -U -f "$_st" restore >/dev/null 2>&1; break; }
+	done
+fi
 
 # Re-assert the USER's saved volume over that baseline, at every process boundary below. The only
 # muter is PWR_enterSleep (raw 0) and its un-mute lives in the SAME process; if that process is
@@ -158,18 +246,67 @@ apply_volume() {
 	_ui=$(cat "$VOL_FILE" 2>/dev/null)
 	case "$_ui" in ''|*[!0-9]*) return 0 ;; esac   # ignore a garbage or partial file
 	[ "$_ui" -gt 20 ] && _ui=20
-	amixer -c 0 sset 'digital volume' $(( _ui * 63 / 20 )) >/dev/null 2>&1   # UI 0-20 -> raw 0-63
+	# The codec by card id, as libmsettings opens it (hw:audiocodec, then hw:0): index 0 is not promised to be it.
+	_ac=audiocodec; [ -e /proc/asound/audiocodec ] || _ac=0
+	if [ -n "$BASEOS" ]; then
+		# BaseOS pins and locks 'digital volume' while a PCM is open (its asound.conf), so the level is the
+		# lineout stage there, as in libmsettings (VOL_CTL).
+		amixer -c "$_ac" sset 'lineout volume' $(( (_ui * 31 + 10) / 20 )) >/dev/null 2>&1   # UI 0-20 -> raw 0-31
+	else
+		amixer -c "$_ac" sset 'digital volume' $(( _ui * 63 / 20 )) >/dev/null 2>&1   # UI 0-20 -> raw 0-63
+	fi
 }
 apply_volume
 
 # --- the thesis: own the governor. schedutil, and minui/minarch write the ceiling on top -------
 echo schedutil > /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null
 echo "governor: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null)" >> "$LOG"
+# BaseOS: keep the cores out of cpu-sleep-0. That state stops a core's own timer and leans on the sun4i_tick
+# broadcast timer to wake it; on the Plus the wake-up is eventually lost and every timer in the system stops
+# (frozen frame, buzzing audio, "rcu_sched kthread starved" in the kernel log). Measured 2026-12-04: five stalls
+# 5 to 20 min in with the state on (four in Contra, one with no game), none in 55 min with it off. WFI stays.
+# Only measured under BaseOS's kernel, so only applied there.
+if [ -n "$BASEOS" ]; then
+	for _s in /sys/devices/system/cpu/cpu[0-9]*/cpuidle/state[1-9]*; do
+		[ "$(cat "$_s/name" 2>/dev/null)" = cpu-sleep-0 ] && echo 1 > "$_s/disable" 2>/dev/null
+	done
+	echo "cpuidle: cpu-sleep-0 disable $(cat /sys/devices/system/cpu/cpu[0-9]*/cpuidle/state1/disable 2>/dev/null | tr '\n' ' ')" >> "$LOG"
+fi
 # Cap at 1512 MHz, the highest step the Plus/H trees list and our game brackets use. The SP, Pro
 # and 40XX device trees add 1608/1704 MHz steps, and nothing else capped the menu, tools or boot, so
 # those boards could run past verified stock (the no-overclock rule). minarch writes lower ceilings
-# per game on top of this (audit 2026-09-25).
-echo 1512000 > /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null
+# per game on top of this (audit 2026-09-25). The cap is the kernel's own top step when that is lower (BaseOS
+# runs the stock device trees, whose tables are not read yet): min(top, 1512000), from the table at runtime.
+_cap=1512000
+for _f in $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_frequencies 2>/dev/null); do
+	case "$_f" in ''|*[!0-9]*) continue ;; esac
+	[ "${_top:-0}" -lt "$_f" ] && _top=$_f
+	{ [ -z "$_low" ] || [ "$_low" -gt "$_f" ]; } && _low=$_f
+done
+[ -n "$_top" ] && [ "$_top" -lt "$_cap" ] && _cap=$_top
+# BaseOS boots on the performance governor (gate 0, the Plus: OPP 480000..1512000), so the floor is not known to be
+# the lowest step: put it there, as NextUI's governor.sh does, so schedutil can idle all the way down.
+# Also run after every game: it leaves its last ceiling behind (as low as the floor) and a raised floor
+# (ZERO_GAME_FLOOR, or the ceiling itself once a slip pinned it). The menu gets the full range back.
+_cpu_restore() {
+	[ -n "$BASEOS" ] && [ -n "$_low" ] && echo $_low > /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq 2>/dev/null
+	echo $_cap > /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null
+}
+_cpu_restore
+# In-game clock floor (platform.c PLAT_setCPUMaxFreq): the highest step that runs at the lowest step voltage, read
+# from the kernel OPP table, so holding it costs nothing per cycle (the Plus: 480/720/936 MHz all at 900 mV, MEASURED
+# 2026-12-04). Without it schedutil sits at 480-720 under a vblank-locked game and never climbs out of 30 fps.
+# No table (debugfs not mounted) = no floor exported, and the platform leaves scaling_min_freq alone.
+_v0=$(cat /sys/kernel/debug/opp/cpu0/opp:${_low}000/u_volt_target 2>/dev/null)
+if [ -n "$BASEOS" ] && [ -n "$_v0" ]; then
+	_free=$_low
+	for _f in $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_frequencies 2>/dev/null); do
+		case "$_f" in ''|*[!0-9]*) continue ;; esac
+		[ "$_f" -gt "$_free" ] && [ "$_f" -le "$_cap" ] && [ "$(cat /sys/kernel/debug/opp/cpu0/opp:${_f}000/u_volt_target 2>/dev/null)" = "$_v0" ] && _free=$_f
+	done
+	export ZERO_GAME_FLOOR=$_free
+	echo "game clock floor: $_free kHz at $_v0 uV" >> "$LOG"
+fi
 echo "cpu ceiling: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null) of $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_frequencies 2>/dev/null)" >> "$LOG"
 # Same rule for the GPU: 648 MHz, the Plus tree's top. The H/Pro/SP/40XX trees add 756 MHz at 1.000 V
 # (stock tops at 696). Mirrors minui-frontend.sh (2026-09-28).
@@ -188,8 +325,17 @@ done
 # "SSID:password" line, # comments. No wifi.txt means none of this runs and the radio stays down,
 # which is the efficient default MinUI wants anyway.
 WIFI_TXT="$SDCARD_PATH/wifi.txt"
+# BaseOS: Bluetooth off, the radios-off default. rcS loads rtl_btlpm (v1.5.4 rcS:189) and never blocks it, and Zero
+# has no Bluetooth use. Run by its own job below once the radio has settled (wlan0 up, rcS's radio steps done), with
+# or without wifi.txt. A board with no Bluetooth rfkill entry makes it a no-op. An A/B for the idle drain, not yet measured.
+_bt_off() {
+	if command -v rfkill >/dev/null 2>&1; then rfkill block bluetooth 2>/dev/null
+	else for _r in /sys/class/rfkill/rfkill*; do [ "$(cat "$_r/type" 2>/dev/null)" = bluetooth ] && echo 0 > "$_r/state" 2>/dev/null; done; fi
+	echo "radio: bluetooth blocked" >> "$LOG"
+}
 # a board with no radio (bin/board radio: the RG28XX) skips the bring-up and the monitor, as minui-frontend.sh does
-( if [ -f "$WIFI_TXT" ] && [ "$(sh "$SYSTEM_PATH/bin/board" radio 2>/dev/null)" != none ]; then
+# Not again on a respawn while the previous run's bring-up or reconnect monitor is alive.
+_running wifi || _running wifimon || { ( if [ -f "$WIFI_TXT" ] && [ "$(sh "$SYSTEM_PATH/bin/board" radio 2>/dev/null)" != none ]; then
 	_line=$(tr -d '\r' < "$WIFI_TXT" | sed "1s/^$(printf '\357\273\277')//;/^#/d;/^[[:space:]]*\$/d" | head -1)
 	_ssid=${_line%%:*}; _psk=${_line#*:}
 	if [ -n "$_ssid" ] && [ "$_ssid" != "$_line" ]; then
@@ -205,25 +351,35 @@ WIFI_TXT="$SDCARD_PATH/wifi.txt"
 		  while : ; do
 			sleep 45
 			[ -f "$WIFI_TXT" ] || continue
-			if ifconfig wlan0 2>/dev/null | grep -q "inet addr"; then _down=0; continue; fi
+			# Online = carrier AND an address. The address alone stays on wlan0 after `ifconfig wlan0 down` (seen on
+			# the Plus 2026-12-04: radio down, no supplicant, "inet addr" still listed), so this never retried.
+			if [ "$(cat /sys/class/net/wlan0/operstate 2>/dev/null)" = up ] && ifconfig wlan0 2>/dev/null | grep -q "inet addr"; then _down=0; continue; fi
 			_down=$((_down + 1))
 			if [ "$_down" -ge 2 ]; then
 				echo "wifi monitor: offline, retrying" >> "$LOG"
 				if [ -x /opt/muos/script/system/network.sh ]; then
 					/opt/muos/script/system/network.sh connect >> "$LOG" 2>&1
+				elif ! pgrep wpa_supplicant >/dev/null 2>&1; then
+					# no supplicant at all (a sleep teardown whose wake bring-up did not run): a new lease cannot
+					# help, so the whole bring-up again. It kills any leftover client itself.
+					sh "$SYSTEM_PATH/bin/wifi-up.sh" start
 				else
 					# one client: -b left a new one in the background on every retry that got no lease (WiFi audit,
 					# 2026-11-30). By comm: this rootfs has no pidof.
 					for _c in /proc/[0-9]*/comm; do
-						read -r _n < "$_c" 2>/dev/null && [ "$_n" = udhcpc ] && { _k=${_c#/proc/}; kill "${_k%/comm}" 2>/dev/null; }
+						{ read -r _n < "$_c"; } 2>/dev/null && [ "$_n" = udhcpc ] && { _k=${_c#/proc/}; kill "${_k%/comm}" 2>/dev/null; }
 					done
 					udhcpc -i wlan0 -b >> "$LOG" 2>&1 # no -q: stays and renews the lease (Fable review)
 				fi
 				_down=0
 			fi
 		  done ) &
+		echo $! > /tmp/zero-wifimon.pid
 	fi
   fi
+  # BaseOS: no card dropbear. BaseOS runs its own SSH, and its root filesystem is read-only, so /root/.ssh
+  # below could not take the key anyway.
+  if [ -z "$BASEOS" ]; then
   # SSH via dropbear, key-auth only. A release image ships no key, so this is opt-in exactly like
   # wifi: drop your public key at the card root as authorized_keys. The card is the only writable
   # surface a user has before ssh works, so requiring them to edit /root/.ssh first is a
@@ -245,8 +401,54 @@ WIFI_TXT="$SDCARD_PATH/wifi.txt"
 	touch /tmp/stay_awake.wifi 2>/dev/null
 	[ -f "$WIFI_TXT" ] && touch /tmp/stay_awake 2>/dev/null
   fi
-  echo "net: $(ifconfig wlan0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p') ssh=$(pgrep dropbearmulti >/dev/null && echo up || echo down) awake=$([ -f /tmp/stay_awake ] && echo y || echo n)" >> "$LOG"
+  fi
+  # The connect above returns before the lease: give it up to 30 s so the line carries the address. "dropbear" also
+  # matches our dropbearmulti; BaseOS's own daemon is plain dropbear, and this read ssh=down with SSH up.
+  _n=0
+  while [ -f "$WIFI_TXT" ] && [ "$_n" -lt 15 ] && ! ifconfig wlan0 2>/dev/null | grep -q "inet addr"; do sleep 2; _n=$((_n + 1)); done
+  echo "net: $(ifconfig wlan0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p') ssh=$(pgrep dropbear >/dev/null && echo up || echo down) awake=$([ -f /tmp/stay_awake ] && echo y || echo n)" >> "$LOG"
 ) &
+	echo $! > /tmp/zero-wifi.pid; }
+
+# --- radio off by default on BaseOS ------------------------------------------------------------------
+# With no wifi.txt the radio should be off, but BaseOS brings it up itself, in the background and after this script
+# starts: rcS loads 8821cs no earlier than 2.25 s of uptime (v1.5.4; 3.8 s on main), retries once after a 5 s
+# power-off on a slow radio, and ends with `rfkill unblock wifi; ip link set wlan0 up`. Blocking now would be undone,
+# so wait for that last step (wlan0 present and up, or 40 s), then take it down. No rmmod: Settings > WiFi On and
+# Device Sync bring it back with rfkill unblock and an up, which an unloaded module would not survive.
+if [ -n "$BASEOS" ] && [ ! -f "$WIFI_TXT" ] && [ "$(sh "$SYSTEM_PATH/bin/board" radio 2>/dev/null)" != none ] \
+	&& ! _running radiooff; then
+	( _n=0
+	  while [ "$_n" -lt 80 ]; do
+		[ -f "$WIFI_TXT" ] && exit 0   # turned on meanwhile (Settings > WiFi)
+		_fl=$(cat /sys/class/net/wlan0/flags 2>/dev/null)
+		case "$_fl" in 0x*) [ $(( _fl & 1 )) = 1 ] && break ;; esac   # IFF_UP
+		sleep 0.5 2>/dev/null || sleep 1
+		_n=$((_n + 1))
+	  done
+	  sleep 1   # BaseOS's step ends right after the up
+	  [ -f "$WIFI_TXT" ] && exit 0
+	  [ -d /sys/class/net/wlan0 ] || { echo "radio: no wlan0 after 40 s, nothing to turn off" >> "$LOG"; exit 0; }
+	  ip link set wlan0 down 2>/dev/null || ifconfig wlan0 down 2>/dev/null
+	  if command -v rfkill >/dev/null 2>&1; then rfkill block wifi 2>/dev/null
+	  else for _r in /sys/class/rfkill/rfkill*; do [ "$(cat "$_r/type" 2>/dev/null)" = wlan ] && echo 0 > "$_r/state" 2>/dev/null; done; fi
+	  echo "radio: wifi off (no wifi.txt)" >> "$LOG" ) &
+	echo $! > /tmp/zero-radiooff.pid
+fi
+# Bluetooth off on BaseOS, on its own so no wifi.txt state can skip it (a wifi.txt with no usable line, or Settings >
+# WiFi On during the wait above). Same wait as above: wlan0 up or 40 s, then rcS's radio steps are done.
+if [ -n "$BASEOS" ] && [ "$(sh "$SYSTEM_PATH/bin/board" radio 2>/dev/null)" != none ] && ! _running btoff; then
+	( _n=0
+	  while [ "$_n" -lt 80 ]; do
+		_fl=$(cat /sys/class/net/wlan0/flags 2>/dev/null)
+		case "$_fl" in 0x*) [ $(( _fl & 1 )) = 1 ] && break ;; esac   # IFF_UP
+		sleep 0.5 2>/dev/null || sleep 1
+		_n=$((_n + 1))
+	  done
+	  sleep 1
+	  _bt_off ) &
+	echo $! > /tmp/zero-btoff.pid
+fi
 
 # --- boot-time readahead ----------------------------------------------------------------------
 # The FIRST launch after a boot is the slow one: everything it touches is cold on a ~10MB/s card.
@@ -258,13 +460,16 @@ WIFI_TXT="$SDCARD_PATH/wifi.txt"
 # SDL_VIDEODRIVER=dummy, that driver is absent from this SDL build, video init fails and we present
 # through the DE hardware scaler. VERIFIED on-device 2026-08-26 in both the menu and a running game:
 # no libmali/EGL/GLES mapping, no /dev/mali0 fd. Reading it was pure waste at every boot.
-( nice -n 19 sh -c '
+# BaseOS has no SDL2 of its own: the payload bundles it in $SYSTEM_PATH/lib, so warm those copies there.
+_running readahead || { ( LOG="$LOG" nice -n 19 sh -c '
 	sleep 3
-	for f in /usr/lib/libSDL2-2.0.so.0 /usr/lib/libSDL2_image-2.0.so.0 \
-	         /usr/lib/libSDL2_ttf-2.0.so.0 "$SYSTEM_PATH/bin/minarch.elf" \
+	N=0; L=/usr/lib; [ -f /etc/baseos-release ] && L="$SYSTEM_PATH/lib"
+	for f in "$L/libSDL2-2.0.so.0" "$L/libSDL2_image-2.0.so.0" \
+	         "$L/libSDL2_ttf-2.0.so.0" "$SYSTEM_PATH/bin/minarch.elf" \
 	         "$SYSTEM_PATH/lib/libmsettings.so"; do
-		[ -f "$f" ] && cat "$f" > /dev/null 2>&1
+		[ -f "$f" ] && cat "$f" > /dev/null 2>&1 && N=$((N + 1))
 	done
+	echo "readahead: $N of 5 files warm, SDL from $L" >> "$LOG"
 	R="$SHARED_USERDATA_PATH/.minui/recent.txt"
 	if [ -f "$R" ]; then
 		T=$(sed -n "1p" "$R" | sed -n "s/.*(\([A-Z0-9]*\)).*/\1/p")
@@ -273,12 +478,7 @@ WIFI_TXT="$SDCARD_PATH/wifi.txt"
 			[ -n "$C" ] && [ -f "$CORES_PATH/$C" ] && cat "$CORES_PATH/$C" > /dev/null 2>&1
 	fi
 ' >/dev/null 2>&1 ) &
-
-# --- community pak compat ---------------------------------------------------------------------
-# The scene's canonical mount is /mnt/SDCARD and paks hardcode it constantly (NextUI HOOKS.md
-# documents that literal path). Ours is elsewhere, so a hardcoded pak would write into a
-# nonexistent tree and silently do nothing. Only when the real mount exists and the name is free.
-[ -d "$SDCARD_PATH" ] && [ ! -e /mnt/SDCARD ] && ln -s "$SDCARD_PATH" /mnt/SDCARD 2>/dev/null
+	echo $! > /tmp/zero-readahead.pid; }
 
 # --- power off ---------------------------------------------------------------------------------
 # The AXP register write is how this board actually powers down; a plain poweroff reboots it.
@@ -287,11 +487,22 @@ WIFI_TXT="$SDCARD_PATH/wifi.txt"
 # every process still using it except this shell, which runs from the card (never done for root), and remount it
 # read-only; a mount that refuses stays as it was, and a 15 s backstop cuts power if a remount hangs. cd / first:
 # this script runs from its pak folder, and that cwd alone would hold the card.
+# BaseOS is different: its poweroff records the request and init's shutdown (rcK) runs axp-off, which cuts power at
+# the PMIC once every persistent filesystem is read-only. `poweroff -f` skips init, so rcK never runs and the device
+# restarts instead; there it is a bare poweroff (the backstop too), with no register write and no halt.sh. Only the
+# card is remounted here on BaseOS: / and /data are its own, rcK still writes /data/random-seed, and axp-off remounts
+# what is left. Our stderr may be a card file (BaseOS entry, System/launch_frontend.sh), and a file open for writing
+# refuses the read-only remount: drop it before anything forks.
 power_off() {
 	[ "$(date +%Y)" -ge 2025 ] && date +'%F %T' > "$DATETIME_PATH" 2>/dev/null
 	sync
 	cd /
-	( sleep 15; echo 0x1801 > /sys/class/axp/axp_reg; poweroff -f ) >/dev/null 2>&1 &
+	exec >/dev/null 2>&1
+	if [ -n "$BASEOS" ]; then
+		( sleep 15; poweroff ) >/dev/null 2>&1 &
+	else
+		( sleep 15; echo 0x1801 > /sys/class/axp/axp_reg; poweroff -f ) >/dev/null 2>&1 &
+	fi
 	_bs=$!
 	# The backstop forks from this card-run shell and inherits its open script fd, so fuser lists it (and its
 	# sleep) as a card user: spare both. Killing the subshell left a hung remount with no power cut; killing
@@ -300,10 +511,19 @@ power_off() {
 	for _m in $(awk '$1 ~ /^\/dev\// && $3 ~ /^(ext2|ext3|ext4|vfat|msdos|exfat)$/ && $4 !~ /^ro(,|$)/ {
 			if (!($1 in t) || length($2) < length(t[$1])) t[$1] = $2 }
 		END { for (d in t) if (t[d] != "/") print t[d]; for (d in t) if (t[d] == "/") print t[d] }' /proc/mounts 2>/dev/null); do
+		[ -n "$BASEOS" ] && { [ "$_m" = / ] || [ "$_m" = /data ]; } && continue
 		[ "$_m" = / ] || for _p in $(fuser -m "$_m" 2>/dev/null); do _spare "$_p" || kill -9 "$_p" 2>/dev/null; done
 		for _t in 1 2 3; do mount -o remount,ro "$_m" 2>/dev/null && break; sleep 1; done   # a killed writer exits a moment later
 	done
 	sync
+	if [ -n "$BASEOS" ]; then
+		# PLAT_powerOff blanks fb0 before it exits; again here for a power-off that did not come through it, so the
+		# last frame is not left on the panel while init shuts down.
+		cat /dev/zero > /dev/fb0
+		poweroff
+		sleep 30   # init's shutdown kills this shell long before this ends
+		poweroff -f   # only when init never took the request: a restart beats a menu on a read-only card
+	fi
 	echo 0x1801 > /sys/class/axp/axp_reg 2>/dev/null
 	[ -x /opt/muos/script/system/halt.sh ] && /opt/muos/script/system/halt.sh poweroff 2>/dev/null
 	poweroff -f
@@ -343,6 +563,7 @@ if [ -f "$AUTO_RESUME" ]; then
 		apply_volume
 		zero_rotate_prev_log "$_pak"
 		sh "$_pak" "$_rom" >> "$LOG" 2>&1
+		_cpu_restore
 		[ -f /tmp/poweroff ] && { echo "poweroff requested (boot-to-game)" >> "$LOG"; power_off; }
 	fi
 fi
@@ -384,6 +605,7 @@ while : ; do
 		zero_rotate_prev_log_cmd "$CMD" # previous game log (functions above)
 		sh -c "$CMD"
 		echo "game exited rc=$?" >> "$LOG"
+		_cpu_restore
 		apply_volume   # ...nor back into the menu if the game was killed while muted
 		[ -f /tmp/poweroff ] && { echo "poweroff requested (in-game)" >> "$LOG"; power_off; }
 		echo "$(date +'%F %T')" > "$DATETIME_PATH"
