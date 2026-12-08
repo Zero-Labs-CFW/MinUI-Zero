@@ -449,6 +449,12 @@ if [ -n "$BASEOS" ] && [ "$(sh "$SYSTEM_PATH/bin/board" radio 2>/dev/null)" != n
 	  _bt_off ) &
 	echo $! > /tmp/zero-btoff.pid
 fi
+# Zero's boot logo, once per BaseOS card (bin/bootlogo has the rules). After the menu is up, at idle priority: the
+# first boot shows the stock logo and every later one shows ours.
+if [ -n "$BASEOS" ] && [ ! -f "$USERDATA_PATH/bootlogo-done" ] && ! _running bootlogo; then
+	( sleep 20; nice -n 19 sh "$SYSTEM_PATH/bin/bootlogo" >> "$LOG" 2>&1 ) &
+	echo $! > /tmp/zero-bootlogo.pid
+fi
 
 # --- boot-time readahead ----------------------------------------------------------------------
 # The FIRST launch after a boot is the slow one: everything it touches is cold on a ~10MB/s card.

@@ -1,0 +1,60 @@
+#!/bin/sh
+# bootlogo: put Zero's boot logo on a BaseOS card, once. MinUI.pak/launch.sh runs it in the background on BaseOS.
+# BaseOS's loader draws bootlogo.bmp from the card's second partition until the frontend's first frame (BaseOS
+# docs/04-boot-splash.md): a 24-bit uncompressed bottom-up BMP at the panel's own size, already turned for a
+# portrait panel (the RG28XX). No interface on the data volume reaches it, so this is the one file Zero writes
+# outside the BASEOS volume, the way NextUI's Tools > Bootlogo does (nextui/main workspace/all/bootlogo/bootlogo.c).
+# The logo is picked by the STOCK file's own header, not by board name: ../bootlogo/<w>x<h>.bmp.gz replaces a stock
+# file only when that file is 24-bit, uncompressed and exactly w*h*3+54 bytes, so the new one is the same size and
+# shape as the one the loader already draws. Anything else is left alone.
+# The stock logo is kept beside it as original.bmp (NextUI's name, so either tool finds the other's copy). To go
+# back: mount the partition and copy original.bmp over bootlogo.bmp.
+# Runs once per card: $USERDATA_PATH/bootlogo-done records the outcome, and a later logo the user installs is not
+# overwritten. Delete that file to run it again. Only a failed mount or write leaves no mark, and is tried again.
+[ -f /etc/baseos-release ] || exit 0
+[ -n "$USERDATA_PATH" ] || exit 1
+MARK="$USERDATA_PATH/bootlogo-done"
+[ -f "$MARK" ] && exit 0
+SRC="$(dirname "$0")/../bootlogo"
+DEV=/dev/mmcblk0p2
+MNT=/tmp/zero-bootlogo
+NEW=/tmp/zero-bootlogo.bmp
+
+mkdir -p "$MNT" || exit 1
+mount -t vfat -o ro "$DEV" "$MNT" 2>/dev/null || { echo "bootlogo: cannot mount $DEV"; rmdir "$MNT" 2>/dev/null; exit 1; }
+OLD="$MNT/bootlogo.bmp"
+res=
+if [ ! -f "$OLD" ]; then
+	res="skipped: no bootlogo.bmp on $DEV"
+else
+	set -- $(od -An -tu4 -j18 -N8 "$OLD"); w=${1:-0}; h=${2:-0}
+	bpp=$(od -An -tu2 -j28 -N2 "$OLD" | tr -d ' ')
+	comp=$(od -An -tu4 -j30 -N4 "$OLD" | tr -d ' ')
+	size=$(stat -c %s "$OLD")
+	if [ ! -f "$SRC/${w}x${h}.bmp.gz" ] || [ "$bpp" != 24 ] || [ "$comp" != 0 ] || [ "$size" != $((w * h * 3 + 54)) ]; then
+		res="skipped: stock logo is ${w}x${h} ${bpp}-bit compression $comp, $size bytes"
+	elif ! gunzip -c "$SRC/${w}x${h}.bmp.gz" > "$NEW" || [ "$(stat -c %s "$NEW")" != "$size" ]; then
+		res="skipped: ${w}x${h}.bmp.gz did not unpack to $size bytes"
+	elif cmp -s "$NEW" "$OLD"; then
+		res="already installed ${w}x${h}"
+	elif mount -o remount,rw "$MNT" 2>/dev/null; then
+		# every file is written under a .new name, compared, then renamed: a cut mid-write leaves the logo intact
+		if [ ! -f "$MNT/original.bmp" ]; then
+			cp "$OLD" "$MNT/original.new" && sync && cmp -s "$OLD" "$MNT/original.new" && mv "$MNT/original.new" "$MNT/original.bmp"
+		fi
+		if [ -f "$MNT/original.bmp" ] && cp "$NEW" "$MNT/bootlogo.new" && sync && cmp -s "$NEW" "$MNT/bootlogo.new" \
+			&& mv -f "$MNT/bootlogo.new" "$OLD"; then
+			res="installed ${w}x${h}, stock logo kept as original.bmp"
+		else
+			echo "bootlogo: write to $DEV failed, will try again"
+		fi
+		rm -f "$MNT/original.new" "$MNT/bootlogo.new"
+		sync
+	else
+		echo "bootlogo: cannot remount $DEV read-write, will try again"
+	fi
+fi
+umount "$MNT" 2>/dev/null; rmdir "$MNT" 2>/dev/null; rm -f "$NEW"
+[ -n "$res" ] || exit 1
+echo "bootlogo: $res"
+echo "$res" > "$MARK"

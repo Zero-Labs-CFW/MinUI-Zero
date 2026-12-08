@@ -76,6 +76,7 @@ cp "$REPO"/workspace/tg5040/cores/output/*.so "$STAGE/.system/h700/cores/"
 cp "$REPO"/skeleton/SYSTEM/res/* "$STAGE/.system/res/"
 cp -R "$REPO"/skeleton/SYSTEM/h700/paks "$STAGE/.system/h700/paks"
 cp "$REPO/workspace/h700/boards.txt" "$STAGE/.system/h700/boards.txt"
+cp -R "$REPO"/skeleton/SYSTEM/h700/bootlogo "$STAGE/.system/h700/bootlogo"
 [ -f "$REPO/skeleton/SYSTEM/h700/system.cfg" ] && cp "$REPO/skeleton/SYSTEM/h700/system.cfg" "$STAGE/.system/h700/system.cfg"
 
 if [ -d "$REPO/skeleton/EXTRAS/Tools/h700" ]; then
