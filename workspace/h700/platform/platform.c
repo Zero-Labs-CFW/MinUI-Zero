@@ -115,7 +115,7 @@ __attribute__((constructor)) static void h700_geometry_init(void) {
 		int w = 0, h = 0, r = 0;
 		if (sscanf(g, "%dx%dr%d", &w, &h, &r) >= 2 && w >= 320 && h >= 240 && w <= 1024 && h <= 768) {
 			h700_fixed_w = w; h700_fixed_h = h;
-			h700_row_count = h >= 720 ? 8 : 7; h700_padding = h >= 720 ? 40 : 5;
+			h700_row_count = h >= 720 ? 10 : 7; h700_padding = h >= 720 ? 10 : 5;
 			h700_scale_num = h >= 720 ? 2 : 15; h700_scale_den = h >= 720 ? 1 : 8; h700_scale_name = h >= 720 ? "2" : "1.875";
 			h700_rotate = (r == 90 || r == 270) ? r : 0;
 		}
