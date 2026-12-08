@@ -13,6 +13,8 @@ LOGS="${LOGS_PATH:?}"
 # no AXP PMIC = the base Mini, which has no radio: a bring-up there loaded a driver for nothing and left Settings saying
 # "connecting" forever (WiFi audit, 2026-11-30)
 [ -x /customer/app/axp_test ] || exit 0
+# a game is running with WiFi off (MinUI.pak/launch.sh): nothing brings it up until the game exits
+[ -f /tmp/game-wifi-off ] && exit 0
 _w=$(tr -d '\r' < "$SD/wifi.txt" | sed "1s/^$(printf '\357\273\277')//;/^#/d;/^[[:space:]]*\$/d" | head -1)
 _ssid=${_w%%:*}; _psk=${_w#*:}
 [ -n "$_ssid" ] && [ "$_ssid" != "$_w" ] || exit 0
@@ -57,6 +59,7 @@ if [ ! -e /sys/class/net/wlan0 ]; then
 	i=0; while [ ! -e /sys/class/net/wlan0 ] && [ $i -lt 15 ]; do sleep 1; i=$((i + 1)); done
 	[ -e /sys/class/net/wlan0 ] || echo "wlan0 did not appear 15 s after wifion"
 fi
+[ -f /tmp/game-wifi-off ] && exit 0 # a game started during the wait above
 ifconfig wlan0 up
 # by pid: busybox killall skips applets, so a second udhcpc started beside the first (WiFi audit, 2026-11-30)
 for p in $(pidof wpa_supplicant udhcpc 2>/dev/null); do kill "$p" 2>/dev/null; done

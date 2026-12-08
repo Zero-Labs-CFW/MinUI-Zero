@@ -611,8 +611,8 @@ while [ -f $EXEC_PATH ]; do
 		# dev-net.sh counts as "on": an auto-resumed game launches while the boot copy is still bringing
 		# WiFi up, so it dies FIRST or it starts wpa_supplicant again behind us. /Emus/ matches the
 		# built-in paks and the card's community ones (getEmuPath).
-		# TrimUI only, earned: the H passed the full audio gate with WiFi up (2026-10-03), so the stalls are this
-		# radio's (XR829/xradio). MMP unmeasured.
+		# The stalls are this radio's (XR829/xradio): the H passed the full audio gate with WiFi up (2026-10-03).
+		# Miyoo and Anbernic turn WiFi off in games too since D76 (2026-12-08), for battery, not for crackle.
 		GAME_WIFI_OFF=0
 		case "$CMD" in *"/Emus/"*)
 			# AUDIO STRAIGHT TO THE CODEC (D72, 2026-10-06). TrimUI's ALSA default is softvol -> dmix with 2048-frame

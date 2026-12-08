@@ -623,9 +623,36 @@ while [ -f "$EXEC_PATH" ]; do
 		# The game needs its OWN ownership mode: in daemon mode minarch is only an OSS client and
 		# must NOT disable the codec on exit/crash (PLAT_resetAudio honours this).
 		export AUDIO_DAEMON MINARCH_PRELOAD
+		# WIFI OFF DURING GAMES (D76, 2026-12-08), as TrimUI does (D68). There it fixed a crackle; here it is for
+		# battery and one rule on every device (Dan), and the saving is unmeasured. Only emulators: Tools (Device Sync,
+		# File Transfer) keep the network. .userdata/shared/keep-wifi-in-games opts out (SSH debugging mid-game).
+		# The marker keeps bin/wifi-up.sh from starting the radio again until the game exits. Only with wifi.txt
+		# present: WiFi off in Settings (wifi.txt.off) or never set up is left alone.
+		GAME_WIFI_OFF=0
+		case "$CMD" in *"/Emus/"*)
+			if [ -f "$SDCARD_PATH/wifi.txt" ] && [ -x /customer/app/axp_test ] && [ ! -f "$SHARED_USERDATA_PATH/keep-wifi-in-games" ]; then
+				GAME_WIFI_OFF=1
+				touch /tmp/game-wifi-off
+				# a bring-up still running (boot, or the previous game exit) dies first, or it starts the supplicant
+				# again behind us. Device Sync's background reconnect too (up to 40 s after the pak exits, and it does
+				# not know the marker); the restore at game exit brings the home network back instead.
+				for _c in /proc/[0-9]*/cmdline; do
+					case "$(tr '\0' ' ' < "$_c" 2>/dev/null)" in *bin/wifi-up.sh*|*"sync-net.sh restore-wifi"*) _k=${_c#/proc/}; kill "${_k%/cmdline}" 2>/dev/null ;; esac
+				done
+				for p in $(pidof wpa_supplicant udhcpc 2>/dev/null); do kill "$p" 2>/dev/null; done # by pid: busybox killall skips applets
+				ifconfig wlan0 down 2>/dev/null
+				# the radio rail too, where boot cuts it (above): Plus only, the Flip radio is unchecked
+				if [ "$IS_PLUS" = true ] && [ "$IS_FLIP" != true ]; then /customer/app/axp_test wifioff >/dev/null 2>&1; fi
+			fi ;;
+		esac
 		zero_rotate_prev_log_cmd "$CMD" # previous game log (functions above)
 		eval $CMD
 		unset SDL_AUDIODRIVER MINARCH_PRELOAD
+		if [ "$GAME_WIFI_OFF" = 1 ]; then
+			rm -f /tmp/game-wifi-off
+			# back on in the background so the menu is not held up; not when the loop is about to shut down
+			[ -f "$EXEC_PATH" ] && sh "$SYSTEM_PATH/bin/wifi-up.sh" &
+		fi
 		rm -f $NEXT_PATH
 		if [ -f "/tmp/using-swap" ]; then
 			swapoff $USERDATA_PATH/swapfile

@@ -335,6 +335,13 @@ _bt_off() {
 }
 # a board with no radio (bin/board radio: the RG28XX) skips the bring-up and the monitor, as minui-frontend.sh does
 # Not again on a respawn while the previous run's bring-up or reconnect monitor is alive.
+# A launcher that died in a game left the D76 marker (and the rfkill block) behind, and every bring-up would exit on
+# it until a reboot. No game is ours here, so drop it. When the previous run's bring-up or monitor is still alive
+# the block below is skipped, so start the radio from here.
+if [ -f /tmp/game-wifi-off ]; then
+	rm -f /tmp/game-wifi-off
+	{ _running wifi || _running wifimon; } && sh "$SYSTEM_PATH/bin/wifi-up.sh" >/dev/null 2>&1 &
+fi
 _running wifi || _running wifimon || { ( if [ -f "$WIFI_TXT" ] && [ "$(sh "$SYSTEM_PATH/bin/board" radio 2>/dev/null)" != none ]; then
 	_line=$(tr -d '\r' < "$WIFI_TXT" | sed "1s/^$(printf '\357\273\277')//;/^#/d;/^[[:space:]]*\$/d" | head -1)
 	_ssid=${_line%%:*}; _psk=${_line#*:}
@@ -351,6 +358,7 @@ _running wifi || _running wifimon || { ( if [ -f "$WIFI_TXT" ] && [ "$(sh "$SYST
 		  while : ; do
 			sleep 45
 			[ -f "$WIFI_TXT" ] || continue
+			[ -f /tmp/game-wifi-off ] && { _down=0; continue; } # off on purpose while a game runs (below)
 			# Online = carrier AND an address. The address alone stays on wlan0 after `ifconfig wlan0 down` (seen on
 			# the Plus 2026-12-04: radio down, no supplicant, "inet addr" still listed), so this never retried.
 			if [ "$(cat /sys/class/net/wlan0/operstate 2>/dev/null)" = up ] && ifconfig wlan0 2>/dev/null | grep -q "inet addr"; then _down=0; continue; fi
@@ -540,6 +548,38 @@ power_off() {
 # time never lands in it. (It sat inside the WiFi monitor's subshell until 2026-10-30, so it only ran with WiFi on.)
 devmode && zero_boot_receipt
 
+# WIFI OFF DURING GAMES (D76, 2026-12-08), as TrimUI does (D68). There it fixed a crackle; here it is for
+# battery and one rule on every device (Dan), and the saving is unmeasured. Only emulators: Tools (Device Sync,
+# File Transfer) keep the network. Bare layer only (BaseOS): muOS runs its own keepalive, which would fight
+# it. .userdata/shared/keep-wifi-in-games opts out (SSH debugging mid-game). The marker keeps bin/wifi-up.sh
+# and the reconnect monitor from starting the radio again; bin/suspend only restores a supplicant that was
+# running, so a sleep in a game wakes with WiFi still off. Only with wifi.txt present: WiFi off in Settings
+# (wifi.txt.off) or never set up is left alone, and nothing is restored that this did not turn off.
+GAME_WIFI_OFF=0
+game_wifi_off() { # $1 = the command (or pak) about to run
+	GAME_WIFI_OFF=0
+	case "$1" in *"/Emus/"*) ;; *) return 0 ;; esac
+	[ -f "$WIFI_TXT" ] && [ ! -f "$SHARED_USERDATA_PATH/keep-wifi-in-games" ] && [ ! -x /opt/muos/script/system/network.sh ] || return 0
+	GAME_WIFI_OFF=1
+	touch /tmp/game-wifi-off
+	# a bring-up still running (boot with auto-resume, or the previous game exit) dies first, or it starts the
+	# supplicant again behind us. Device Sync's background reconnect too (it runs for up to 40 s after the pak
+	# exits and does not know the marker); the restore at game exit brings the home network back instead.
+	for _c in /proc/[0-9]*/cmdline; do
+		case "$(tr '\0' ' ' < "$_c" 2>/dev/null)" in *bin/wifi-up.sh*|*"sync-net.sh restore-wifi"*) _k=${_c#/proc/}; kill "${_k%/cmdline}" 2>/dev/null ;; esac
+	done
+	sh "$SYSTEM_PATH/bin/wifi-up.sh" stop
+	command -v rfkill >/dev/null 2>&1 && rfkill block wifi 2>/dev/null # wifi-up.sh unblocks it
+	echo "wifi: off for the game" >> "$LOG"
+}
+game_wifi_on() {
+	[ "$GAME_WIFI_OFF" = 1 ] || return 0
+	GAME_WIFI_OFF=0
+	rm -f /tmp/game-wifi-off
+	# back on in the background so the menu is not held up; not when the game asked for power off
+	[ -f /tmp/poweroff ] || sh "$SYSTEM_PATH/bin/wifi-up.sh" >/dev/null 2>&1 &
+}
+
 # --- boot straight into the game ---------------------------------------------------------------
 # MinUI quicksaves on power-off and resumes on the next boot, but the resume normally goes through
 # the launcher: it starts, reads the marker, writes /tmp/next and exits, so a resume pays a full
@@ -568,7 +608,9 @@ if [ -f "$AUTO_RESUME" ]; then
 		echo 9 > /tmp/resume_slot.txt
 		apply_volume
 		zero_rotate_prev_log "$_pak"
+		game_wifi_off "$_pak" # the boot bring-up above may be mid-connect: this stops it
 		sh "$_pak" "$_rom" >> "$LOG" 2>&1
+		game_wifi_on
 		_cpu_restore
 		[ -f /tmp/poweroff ] && { echo "poweroff requested (boot-to-game)" >> "$LOG"; power_off; }
 	fi
@@ -608,9 +650,11 @@ while : ; do
 		CMD=$(cat /tmp/next)
 		echo "launch: $CMD" >> "$LOG"
 		apply_volume   # a mute left behind by the menu process must not follow us into the game
+		game_wifi_off "$CMD" # WiFi off during games (D76, functions above)
 		zero_rotate_prev_log_cmd "$CMD" # previous game log (functions above)
 		sh -c "$CMD"
 		echo "game exited rc=$?" >> "$LOG"
+		game_wifi_on
 		_cpu_restore
 		apply_volume   # ...nor back into the menu if the game was killed while muted
 		[ -f /tmp/poweroff ] && { echo "poweroff requested (in-game)" >> "$LOG"; power_off; }
