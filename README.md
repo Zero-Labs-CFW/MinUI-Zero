@@ -57,22 +57,20 @@ We don't build or tune these cores ourselves, but Zero's governor still runs the
 
 ## Download and install
 
-[The latest release](https://github.com/Zero-Labs-CFW/MinUI-Zero/releases/latest) carries a TrimUI zip, a Miyoo zip, and an Anbernic image plus an Anbernic zip. A card serves its whole family, and no card crosses families.
+[The latest release](https://github.com/Zero-Labs-CFW/MinUI-Zero/releases/latest) carries a TrimUI zip, a Miyoo zip, and an Anbernic zip. A card serves its whole family, and no card crosses families.
 
 | Device | Download | Install |
 |---|---|---|
 | TrimUI Brick / Brick Pro / Smart Pro | `MinUI-Zero-trimui-*.zip` | copy onto the card |
 | Miyoo Mini / Plus / Flip | `MinUI-Zero-miyoo-*.zip` | copy onto the card |
-| Anbernic RG35XX Plus / 2024 / H (tested) | `MinUI-Zero-anbernic-h700-*.img.xz` to install, `MinUI-Zero-anbernic-h700-*-update.zip` to update | flash the card once, then copy onto the card |
-| Anbernic RG35XX Pro / SP, RG40XX H / V, RG34XX / SP, RG SP, RG CubeXX, RG28XX (**untested**) | same image as above | same as above; may have issues, please file a [device report](https://github.com/Zero-Labs-CFW/MinUI-Zero/issues/new?template=device-report.yml) |
+| Anbernic RG35XX Plus / 2024 / H, RG34XX, RG CubeXX (tested) | `MinUI-Zero-anbernic-baseos-*.zip` | flash [BaseOS](https://github.com/pvaibhav/BaseOS) for your model, then unzip onto the card |
+| Anbernic RG35XX Pro / SP, RG40XX H / V, RG34XX SP, RG SP, RG28XX (**untested**) | same zip as above | same as above; may have issues, please file a [device report](https://github.com/Zero-Labs-CFW/MinUI-Zero/issues/new?template=device-report.yml) |
 
-**Install with [RetroSD](https://mode16.com/retrosd/) (Mac only):** flash or set up a card for any of these devices in a few clicks, and it checks the download first.
+**Install with [RetroSD](https://mode16.com/retrosd/) (Mac only):** set up a card for TrimUI or Miyoo in a few clicks, and it checks the download first.
 
 **TrimUI and Miyoo** ride along with the stock firmware, nothing is erased: unzip onto a blank FAT32 card, or drop `MinUI.zip` on the card root to update. On TrimUI, Zero also changes two boot settings on the device, which make it start about 3 to 4 seconds sooner: a quiet boot log and no wait for factory key programming. They stay if you remove Zero, and they're harmless on stock. To undo them, put `restore-boot-env.txt` on the card root and boot once. Doing that before the first boot keeps them from ever being set, and `enable-zero-kernel.txt` turns them back on. On TrimUI, Zero also runs its own kernel: see [TrimUI kernel](#trimui-kernel).
 
-**Anbernic** *is* the operating system: flash the `.img.xz` with [RetroSD](https://mode16.com/retrosd/) (Mac only), Raspberry Pi Imager, balenaEtcher, or `dd`, which erases the card. One image serves every board: on first boot, pick your model and hold START (a dark screen moves on to the next screen type by itself). The image tries one screen type at a time and restarts between them, so on some models the list takes several minutes to appear. Leave it alone while you wait: pressing a button restarts the wait. To update later, drop the Anbernic zip on the card root, as downloaded or renamed to `MinUI.zip`, and restart; a few rare changes still need a reflash, and the update says so.
-
-**Fast boot (RG35XX Plus and H)**: on these two models, Zero sets up its own boot loader by itself during a normal start, and the starts after that use it. There's nothing to turn on. From kernel start to the menu it takes about 2.8 s. If a start with it ever fails, the device goes back to the stock boot by itself. To turn it off, put `fast-boot-off.txt` on the card root and boot once; the stock boot is back from the next start. Delete the file to turn it back on; it's set up again over the next two starts. Other Anbernic models keep the stock boot.
+**Anbernic** runs on [BaseOS](https://github.com/pvaibhav/BaseOS) by pvaibhav, a small open OS for the H700 handhelds. BaseOS does the boot and drives the screen, and Zero is the launcher on top. Zero doesn't include BaseOS: download BaseOS 1.5.5 for your model from the [BaseOS releases](https://github.com/pvaibhav/BaseOS/releases), flash it with Raspberry Pi Imager, balenaEtcher, or `dd` (which erases the card), and boot it once. Then unzip the Anbernic zip onto the card's `BASEOS` volume and power on. To update Zero later, unzip the new Anbernic zip over the old one. The Zero image from v1.10 and earlier is retired: copy your `Saves` folder off that card before flashing BaseOS, and copy it back afterwards.
 
 ### TrimUI kernel
 
@@ -108,7 +106,6 @@ Tools > Settings is the one screen for everything you can change, drawn like the
 | `devmode` | stays awake and starts SSH; for development, costs idle battery |
 | `restore-boot-env.txt` | puts the TrimUI boot settings and kernel back to stock and keeps Zero from setting them again on that device, until `enable-zero-kernel.txt`; removed once done (TrimUI) |
 | `enable-zero-kernel.txt` | turns the TrimUI boot settings and kernel back on after `restore-boot-env.txt`; removed once done (TrimUI) |
-| `fast-boot-off.txt` | turns fast boot off and puts the stock boot back; delete it to turn fast boot back on (RG35XX Plus and H) |
 | `authorized_keys` | your SSH public key; SSH accepts only this key, never a password (TrimUI keeps it in `.userdata/shared/`) |
 | `.userdata/shared/enable-simple-mode` | hides Tools and replaces Options with Reset in the game menu; no escape hatch and no Settings row on purpose, for a locked-down or kid's device |
 
@@ -146,7 +143,7 @@ Tools > Device Sync copies saves between two handhelds over a hotspot one of the
 ## Devices
 
 * **TrimUI (Brick, Brick Pro, Smart Pro)**: the primary platform, where Zero is tuned and measured, on its own kernel with stock as the fallback.
-* **Anbernic H700 boards**: Zero *is* the OS, so it boots straight to the launcher and idles with nothing else running. Newer and less proven: six of fifteen systems are launch-tested. The RG35XX Plus and H are verified on hardware; every other board is untested and may have issues (the RG CubeXX has a known screen flicker). Deep sleep is on for the Plus and H only, and the RG40XX H/V sticks and lights don't work yet.
+* **Anbernic H700 boards**: Zero is the launcher on [BaseOS](https://github.com/pvaibhav/BaseOS), which does the boot, kernel and screen setup. Newer and less proven. The RG35XX Plus and H are verified on hardware with BaseOS 1.5.5, and testers have confirmed the RG34XX and RG CubeXX; every other board is untested and may have issues. Deep sleep is on for the Plus and H only. The Files tool isn't there; use File Transfer.
 * **Miyoo Mini family**: same launcher and governor, cores rebuilt for ARMv7. The Plus is verified; the Mini and Flip are untested on hardware. The tuning gains don't transfer here (the CPU is a small share of this SoC's power), and deep sleep is impossible (the vendor kernel has no suspend).
 
 Running Zero on an untested model? A [device report](https://github.com/Zero-Labs-CFW/MinUI-Zero/issues/new?template=device-report.yml) helps, good or bad. Bugs and questions go in [Issues](https://github.com/Zero-Labs-CFW/MinUI-Zero/issues) too. Pull requests aren't accepted; open an issue instead.
