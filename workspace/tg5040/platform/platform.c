@@ -254,11 +254,11 @@ static void clearVideo(void) {
 
 void PLAT_quitVideo(void) {
 #ifdef ZERO_MINARCH
-	// minarch on the Brick skips it: three vsynced presents (~90-100 ms) to black out a frame the
-	// Brick's direct-fb menu replaces anyway. The Brick Pro and Smart Pro menus scan the GLES layer,
-	// so without the clears they show a stale GLES buffer (the in-game menu with Continue selected)
-	// until the menu's first frame (Brick Pro, 2026-12-02). The fb0 memset below still runs.
-	if (!is_brick) clearVideo();
+	// minarch always clears. Skipping it saved three vsynced presents (~90-100 ms), but the panel
+	// shows a stale GLES buffer (the in-game menu with Continue selected) between this teardown and
+	// the menu's first frame: Brick Pro 2026-12-02, and the Brick too, intermittently, although its
+	// menu draws to fb0 (Dan, 2026-12-09).
+	clearVideo();
 #else
 	if (!fb_present) clearVideo(); // direct-fb menu never scans the GLES buffers
 #endif
