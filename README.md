@@ -59,7 +59,7 @@ Our handhelds have more power than most retro games need. Zero uses only what th
 **Install with [RetroSD](https://mode16.com/retrosd/) (Mac only):** set up a card for TrimUI, Miyoo or Anbernic in a few clicks. It checks the download first, and for Anbernic it flashes BaseOS and adds Zero for you.
 
 * **TrimUI and Miyoo**: unzip onto a blank FAT32 card, or drop `MinUI.zip` on the card root to update. Stock firmware stays in place.
-* **Anbernic**: flash BaseOS 1.5.5 for your model, boot it once, then unzip the Anbernic zip onto the `BASEOS` volume. Flashing erases the card, so copy `Saves`, `Roms`, `Bios` and the hidden `.userdata` folder off first.
+* **Anbernic**: flash BaseOS 1.5.5 for your model, then unzip the Anbernic zip onto the `BASEOS` volume. Flashing erases the card, so copy `Saves`, `Roms`, `Bios` and the hidden `.userdata` folder off first.
 
 Full steps, updating and what Zero changes on the device: [Install guide](docs/install.md).
 
