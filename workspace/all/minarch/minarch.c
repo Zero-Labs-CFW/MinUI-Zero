@@ -8283,6 +8283,8 @@ finish:
 	// launcher took 313ms to draw its first frame; it now takes 57ms (the SDL joystick open was
 	// 249ms of that), so the clear only inserts a black flash between the last game frame and the
 	// menu. Let the last frame hold for those few milliseconds instead (Dan 2026-08-10).
+	// (GFX_quit below still blanks the swap chain where the platform needs it: on TrimUI a stale GLES
+	// buffer shows otherwise, see PLAT_quitVideo.)
 	Core_close();
 	zero_trace("ma.core_closed");
 	

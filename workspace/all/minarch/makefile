@@ -27,7 +27,7 @@ INCDIR = -I. -I./libretro-common/include/ -I../common/ -I../../$(PLATFORM)/platf
 SOURCE = $(TARGET).c ../common/scaler.c ../common/utils.c ../common/save_io.c ../common/api.c ../common/governor.c ../common/gov_memory.c ../common/dupskip.c ../common/telemetry.c ../../$(PLATFORM)/platform/platform.c
 
 CC = $(CROSS_COMPILE)gcc
-CFLAGS   = $(ARCH) -fomit-frame-pointer -DZERO_UV_ENGINE -DZERO_MINARCH
+CFLAGS   = $(ARCH) -fomit-frame-pointer -DZERO_UV_ENGINE
 # Frontend threading is OFF on both shipping platforms.
 # miyoomini: dual-core Cortex-A7 where minarch + core + the SDL audio thread already contend for
 # two cores, and PLAT_flip blocks ~16.76ms in FBIOPAN_DISPLAY plus MI_GFX fence waits. The auto-

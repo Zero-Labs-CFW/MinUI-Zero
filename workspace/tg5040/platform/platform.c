@@ -253,15 +253,12 @@ static void clearVideo(void) {
 }
 
 void PLAT_quitVideo(void) {
-#ifdef ZERO_MINARCH
-	// minarch always clears. Skipping it saved three vsynced presents (~90-100 ms), but the panel
-	// shows a stale GLES buffer (the in-game menu with Continue selected) between this teardown and
-	// the menu's first frame: Brick Pro 2026-12-02, and the Brick too, intermittently, although its
-	// menu draws to fb0 (Dan, 2026-12-09).
-	clearVideo();
-#else
-	if (!fb_present) clearVideo(); // direct-fb menu never scans the GLES buffers
-#endif
+	// Blank every GLES buffer unless this process drew straight to fb0 (the Brick launcher, which never
+	// scans them). A game always clears: skipping it saved three vsynced presents (~90-100 ms), but the
+	// panel then showed a stale GLES buffer (the in-game menu with Continue selected) between this
+	// teardown and the menu's first frame. Brick Pro 2026-12-02; the Brick too, intermittently, although
+	// its menu draws to fb0 (Dan, 2026-12-09).
+	if (!fb_present) clearVideo();
 
 	SDL_FreeSurface(vid.screen);
 	SDL_FreeSurface(vid.buffer);
