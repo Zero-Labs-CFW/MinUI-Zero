@@ -9,12 +9,17 @@
 # shape as the one the loader already draws. Anything else is left alone.
 # The stock logo is kept beside it as original.bmp (NextUI's name, so either tool finds the other's copy). To go
 # back: mount the partition and copy original.bmp over bootlogo.bmp.
-# Runs once per card: $USERDATA_PATH/bootlogo-done records the outcome, and a later logo the user installs is not
+# Runs once per card: $SYSTEM_PATH/bootlogo-done records the outcome, and a later logo the user installs is not
 # overwritten. Delete that file to run it again. Only a failed mount or write leaves no mark, and is tried again.
+# The mark lives in .system, not .userdata, on purpose: .userdata is copied back after a reflash, and a mark that
+# came along with it kept the stock logo on the new card for good. A fresh unzip has no mark, so a new card runs.
+# If the mark is lost on a card that was already done (a deleted .system), original.bmp tells: a logo that is
+# neither ours nor that stock copy belongs to the user and stays.
 [ -f /etc/baseos-release ] || exit 0
-[ -n "$USERDATA_PATH" ] || exit 1
-MARK="$USERDATA_PATH/bootlogo-done"
+[ -n "$SYSTEM_PATH" ] || exit 1
+MARK="$SYSTEM_PATH/bootlogo-done"
 [ -f "$MARK" ] && exit 0
+[ -n "$USERDATA_PATH" ] && rm -f "$USERDATA_PATH/bootlogo-done"	# where the mark used to live
 SRC="$(dirname "$0")/../bootlogo"
 DEV=/dev/mmcblk0p2
 MNT=/tmp/zero-bootlogo
@@ -37,6 +42,8 @@ else
 		res="skipped: ${w}x${h}.bmp.gz did not unpack to $size bytes"
 	elif cmp -s "$NEW" "$OLD"; then
 		res="already installed ${w}x${h}"
+	elif [ -f "$MNT/original.bmp" ] && ! cmp -s "$OLD" "$MNT/original.bmp"; then
+		res="skipped: ${w}x${h} logo is a user logo (not ours, not original.bmp)"
 	elif mount -o remount,rw "$MNT" 2>/dev/null; then
 		# every file is written under a .new name, compared, then renamed: a cut mid-write leaves the logo intact
 		if [ ! -f "$MNT/original.bmp" ]; then

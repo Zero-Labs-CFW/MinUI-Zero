@@ -459,8 +459,8 @@ if [ -n "$BASEOS" ] && [ "$(sh "$SYSTEM_PATH/bin/board" radio 2>/dev/null)" != n
 fi
 # Zero's boot logo, once per BaseOS card (bin/bootlogo has the rules). After the menu is up, at idle priority: the
 # first boot shows the stock logo and every later one shows ours.
-if [ -n "$BASEOS" ] && [ ! -f "$USERDATA_PATH/bootlogo-done" ] && ! _running bootlogo; then
-	( sleep 20; nice -n 19 sh "$SYSTEM_PATH/bin/bootlogo" >> "$LOG" 2>&1 ) &
+if [ -n "$BASEOS" ] && [ ! -f "$SYSTEM_PATH/bootlogo-done" ] && ! _running bootlogo; then
+	( sleep 5; nice -n 19 sh "$SYSTEM_PATH/bin/bootlogo" >> "$LOG" 2>&1 ) &
 	echo $! > /tmp/zero-bootlogo.pid
 fi
 
