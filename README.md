@@ -54,10 +54,9 @@ Our handhelds have more power than most retro games need. Zero uses only what th
 |---|---|---|
 | TrimUI Brick / Brick Pro / Smart Pro | `MinUI-Zero-trimui-*.zip` | copy onto the card |
 | Miyoo Mini / Plus / Flip | `MinUI-Zero-miyoo-*.zip` | copy onto the card |
-| Anbernic RG35XX Plus / H, RG34XX, RG CubeXX (tested) | `MinUI-Zero-anbernic-baseos-*.zip` | flash [BaseOS](https://github.com/pvaibhav/BaseOS) for your model, then unzip onto the card |
-| Anbernic RG35XX 2024 / Pro / SP, RG40XX H / V, RG34XX SP, RG SP, RG28XX (**untested**) | same zip as above | same as above; may have issues, please file a [device report](https://github.com/Zero-Labs-CFW/MinUI-Zero/issues/new?template=device-report.yml) |
+| Anbernic H700 handhelds (any model BaseOS supports) | `MinUI-Zero-anbernic-baseos-*.zip` | flash [BaseOS](https://github.com/pvaibhav/BaseOS) for your model, then unzip onto the card |
 
-**Install with [RetroSD](https://mode16.com/retrosd/) (Mac only):** set up a card for TrimUI or Miyoo in a few clicks, and it checks the download first.
+**Install with [RetroSD](https://mode16.com/retrosd/) (Mac only):** set up a card for TrimUI, Miyoo or Anbernic in a few clicks. It checks the download first, and for Anbernic it flashes BaseOS and adds Zero for you.
 
 * **TrimUI and Miyoo**: unzip onto a blank FAT32 card, or drop `MinUI.zip` on the card root to update. Stock firmware stays in place.
 * **Anbernic**: flash BaseOS 1.5.5 for your model, boot it once, then unzip the Anbernic zip onto the `BASEOS` volume. Flashing erases the card, so copy `Saves`, `Roms`, `Bios` and the hidden `.userdata` folder off first.
@@ -83,10 +82,10 @@ Every row, every file, and the five game handheld setup: [Settings guide](docs/s
 ## Devices
 
 * **TrimUI (Brick, Brick Pro, Smart Pro)**: the primary platform, where Zero is tuned and measured, on its own kernel with stock as the fallback.
-* **Anbernic H700 boards**: Zero is the launcher on [BaseOS](https://github.com/pvaibhav/BaseOS), which does the boot, kernel and screen setup. Newer and less proven. The RG35XX Plus and H are verified on hardware with BaseOS 1.5.5, and testers have confirmed the RG34XX and RG CubeXX; every other board is untested and may have issues. Deep sleep is on for the Plus and H only. The Files tool isn't there; use File Transfer.
+* **Anbernic H700 boards**: Zero is the launcher on [BaseOS](https://github.com/pvaibhav/BaseOS), which does the boot, kernel and screen setup, so Zero runs on any model BaseOS supports. Newer and less proven than TrimUI. Deep sleep is on for the RG35XX Plus and H only. The Files tool isn't there; use File Transfer.
 * **Miyoo Mini family**: same launcher and governor, cores rebuilt for ARMv7. The Plus is verified; the Mini and Flip are untested on hardware. The tuning gains don't transfer here (the CPU is a small share of this SoC's power), and deep sleep is impossible (the vendor kernel has no suspend).
 
-Running Zero on an untested model? A [device report](https://github.com/Zero-Labs-CFW/MinUI-Zero/issues/new?template=device-report.yml) helps, good or bad. Bugs and questions go in [Issues](https://github.com/Zero-Labs-CFW/MinUI-Zero/issues) too. Pull requests aren't accepted; open an issue instead.
+Something off on your model? A [device report](https://github.com/Zero-Labs-CFW/MinUI-Zero/issues/new?template=device-report.yml) helps, good or bad. Bugs and questions go in [Issues](https://github.com/Zero-Labs-CFW/MinUI-Zero/issues) too. Pull requests aren't accepted; open an issue instead.
 
 ## Disclaimer
 
