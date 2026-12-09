@@ -1538,3 +1538,12 @@ Touches: h700 + miyoomini platform.h/.c (scale, rows, padding), boards.txt, res/
 - **Review fixes (same day):** the h700 boot-to-game shortcut runs outside the loop, so it now uses the same off/on functions. A launcher respawn clears a stale marker and starts the radio again. Game start also kills Device Sync's background `sync-net.sh restore-wifi`, which does not know the marker. TrimUI has that last gap too (a game started within about 40 s of leaving Device Sync can run with WiFi on) and is NOT changed here: its zip carries the kernel and was already built.
 - **Never turns WiFi on:** everything is gated on `wifi.txt`. With WiFi off in Settings (`wifi.txt.off`) or no file at all, nothing is taken down and nothing is restored.
 Touches: MinUI.pak launch.sh (miyoomini, h700), bin/wifi-up.sh (miyoomini, h700), tg5040 MinUI.pak launch.sh (comment).
+
+## D77: Anbernic on BaseOS hands the slow audio and pad close to a helper process (2026-12-09)
+
+- **Decision:** just before a frontend process closes the PCM or the pad devices, it forks a child that keeps only its `/dev/snd/*` and `/dev/input/*` descriptors, execs `/bin/cat` on a pipe and ends when the parent exits. The parent tears down as before. `DEV_deferClose()` in api.c, once per process, called from `SND_quit` and from the h700 `PLAT_quitInput`, gated by `PLAT_deferDeviceClose()` (weak default 0).
+- **Why:** Dan found games slow to close on the Plus. Measured on the RG35XX Plus, BaseOS 1.5.5: the last close of the PCM cost about 290 ms and the last close of the three pad devices 250 to 300 ms, out of a 0.61 to 0.79 s game exit. With a second holder of the same open files the PCM close cost 42 ms and the pad close 0 ms, and a reopen right after did not fail.
+- **Result (Plus, Dr. Mario GBC, quit from the in-game menu, 2 traced runs):** process gone 290 to 320 ms after the button (was 610 to 790); menu ready 550 to 560 ms (was 660 to 840). The menu now starts about 230 ms later after the game is gone than it did before (was 35 to 50 ms); cause not traced, most likely its first audio or mixer open waiting on the release still running in the helper, which a probe showed blocks about 240 ms. So about half of the saved time is moved, not removed.
+- **Earned divergence:** only h700 turns it on, and only when `/etc/baseos-release` exists. TrimUI and Miyoo are unmeasured for this cost and unchanged.
+- **Not addressed:** the 250 ms audio open at game start, and the audio close on sleep (`SND_pause`).
+Touches: api.c, api.h, h700 platform.c.

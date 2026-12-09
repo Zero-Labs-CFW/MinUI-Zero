@@ -240,7 +240,11 @@ void PLAT_initInput(void) {
 	power_grace = !exists(POWER_GRACE_MARK);
 	if (power_grace) touch(POWER_GRACE_MARK);
 }
+// BaseOS only (earned divergence, D77): the last close of the PCM and of the pad devices is slow there. Measured on
+// the Plus; muOS-hosted and other platforms are unmeasured and keep closing in line.
+int PLAT_deferDeviceClose(void) { return exists("/etc/baseos-release"); }
 void PLAT_quitInput(void) {
+	DEV_deferClose(); // no-op when SND_quit already did it (minarch)
 	for (int i = 0; i < EVDEV_COUNT; i++) if (ev_fds[i] >= 0) { close(ev_fds[i]); ev_fds[i] = -1; }
 	if (joystick) SDL_JoystickClose(joystick);
 	SDL_QuitSubSystem(SDL_INIT_JOYSTICK);

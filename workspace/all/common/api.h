@@ -231,6 +231,10 @@ void SND_setRateAdjustPPM(int ppm); // dynamic rate control: scale audio-paced c
 void SND_pause(void);  // close the audio device during sleep (thread fully stops)
 void SND_resume(void); // reopen after sleep at the rate negotiated in SND_init
 void SND_quit(void);
+// Fork a child that keeps the audio and input devices open across our exit, where the platform says their last
+// close is slow (PLAT_deferDeviceClose). Once per process; SND_quit calls it, and so does a platform's PLAT_quitInput.
+void DEV_deferClose(void);
+int PLAT_deferDeviceClose(void);
 // audio-health telemetry (benchmark): cumulative counters + current ring fill.
 // wait_us: microsecond total of audio-backpressure blocking (the ring-full waits in
 // SND_batchSamples), as a WRAP-SAFE uint32. It is deliberately not `long`: on armv7 (miyoomini)

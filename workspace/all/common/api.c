@@ -2224,9 +2224,63 @@ __attribute__((weak)) int PLAT_isToppingUp(void) { return -1; }
 // sysfs nodes, but its threshold wants its own drain-to-cut log first.
 __attribute__((weak)) int PLAT_batteryIsEmpty(void) { return 0; }
 
+// Hand the slow device releases to a short-lived child so they stop holding up the exit (D77).
+// MEASURED on the RG35XX Plus under BaseOS 1.5.5 (2026-12-08): the last close of the PCM costs ~290 ms and the last
+// close of the three pad devices ~250-300 ms, most of the ~0.7 s a game took to quit. Neither costs anything while
+// another process still holds the same open files (PCM close 42 ms, pad close 0 ms), and a reopen right after does
+// not fail. So just before the first of those closes we fork a child that keeps only those descriptors, and our own
+// teardown runs unchanged. The child ends when we exit (EOF on the pipe) and pays the release in the background.
+// Off unless the platform asks (weak default 0): only BaseOS is measured.
+__attribute__((weak)) int PLAT_deferDeviceClose(void) { return 0; }
+void DEV_deferClose(void) {
+	static int done;
+	if (done) return;
+	done = 1;
+	if (!PLAT_deferDeviceClose()) return;
+
+	long max = sysconf(_SC_OPEN_MAX);
+	if (max < 0 || max > 4096) max = 4096;
+	int keep[32], n = 0;
+	for (int fd = 3; fd < max && n < 32; fd++) {
+		char link[32], path[64];
+		snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+		ssize_t len = readlink(link, path, sizeof(path) - 1);
+		if (len <= 0) continue;
+		path[len] = '\0';
+		if (prefixMatch("/dev/snd/", path) || prefixMatch("/dev/input/", path)) keep[n++] = fd;
+	}
+	if (!n) return;
+
+	int p[2];
+	if (pipe(p) != 0) return;
+	if (p[0] < 3) { close(p[0]); close(p[1]); return; } // stdin was closed: the dup2 below would not be safe
+	fcntl(p[0], F_SETFD, FD_CLOEXEC);
+	fcntl(p[1], F_SETFD, FD_CLOEXEC); // a later system() must not inherit the write end, or the child outlives us
+	pid_t pid = fork();
+	if (pid < 0) { close(p[0]); close(p[1]); return; }
+	if (pid == 0) {
+		// Other threads do not exist here: system calls only, nothing that takes a lock.
+		for (int fd = 0; fd < max; fd++) {
+			int k = fd == p[0];
+			for (int i = 0; i < n && !k; i++) k = keep[i] == fd;
+			if (!k) close(fd);
+		}
+		for (int i = 0; i < n; i++) fcntl(keep[i], F_SETFD, 0); // alsa-lib opens close-on-exec
+		// exec drops our mappings (fb0, the display layers, the core) so the child pins nothing but the descriptors.
+		// cat reads the pipe until we are gone, then exits.
+		if (dup2(p[0], 0) == 0) execl("/bin/cat", "cat", (char*)NULL);
+		char c;
+		ssize_t r;
+		while ((r = read(p[0], &c, 1)) > 0 || (r < 0 && errno == EINTR)) {}
+		_exit(0);
+	}
+	close(p[0]); // p[1] stays open until this process exits
+}
+
 void SND_quit(void) { // plat_sound_finish
 	pthread_mutex_lock(&snd_prod_mx); // a producer mid-batch finishes its chunk (or sleeps) before the ring goes
 	if (snd.initialized) {
+		DEV_deferClose();
 		// Stop feeding the device first, either way.
 		SDL_PauseAudio(1);
 		// Closing calls MI_AO_Disable/DisableChn on SigmaStar, and that power-down IS the pop.
