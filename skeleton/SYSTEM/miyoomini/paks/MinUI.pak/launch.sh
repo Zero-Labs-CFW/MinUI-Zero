@@ -633,16 +633,21 @@ while [ -f "$EXEC_PATH" ]; do
 			if [ -f "$SDCARD_PATH/wifi.txt" ] && [ -x /customer/app/axp_test ] && [ ! -f "$SHARED_USERDATA_PATH/keep-wifi-in-games" ]; then
 				GAME_WIFI_OFF=1
 				touch /tmp/game-wifi-off
+				rm -f /tmp/wifi-restore-pending # the previous game's restore has not run yet: it never will
+				# NEVER ON THE LAUNCH PATH (Dan, 2026-12-08: the first version made opening and closing games slow):
+				# the off runs in the background so the game starts at once, and the restore below waits until the
+				# menu is up, as on Anbernic and TrimUI.
 				# a bring-up still running (boot, or the previous game exit) dies first, or it starts the supplicant
 				# again behind us. Device Sync's background reconnect too (up to 40 s after the pak exits, and it does
 				# not know the marker); the restore at game exit brings the home network back instead.
-				for _c in /proc/[0-9]*/cmdline; do
+				( for _c in /proc/[0-9]*/cmdline; do
 					case "$(tr '\0' ' ' < "$_c" 2>/dev/null)" in *bin/wifi-up.sh*|*"sync-net.sh restore-wifi"*) _k=${_c#/proc/}; kill "${_k%/cmdline}" 2>/dev/null ;; esac
-				done
-				for p in $(pidof wpa_supplicant udhcpc 2>/dev/null); do kill "$p" 2>/dev/null; done # by pid: busybox killall skips applets
-				ifconfig wlan0 down 2>/dev/null
-				# the radio rail too, where boot cuts it (above): Plus only, the Flip radio is unchecked
-				if [ "$IS_PLUS" = true ] && [ "$IS_FLIP" != true ]; then /customer/app/axp_test wifioff >/dev/null 2>&1; fi
+				  done
+				  for p in $(pidof wpa_supplicant udhcpc 2>/dev/null); do kill "$p" 2>/dev/null; done # by pid: busybox killall skips applets
+				  ifconfig wlan0 down 2>/dev/null
+				  # the radio rail too, where boot cuts it (above): Plus only, the Flip radio is unchecked
+				  if [ "$IS_PLUS" = true ] && [ "$IS_FLIP" != true ]; then /customer/app/axp_test wifioff; fi ) >/dev/null 2>&1 &
+				GAME_WIFI_OFF_PID=$!
 			fi ;;
 		esac
 		zero_rotate_prev_log_cmd "$CMD" # previous game log (functions above)
@@ -650,8 +655,20 @@ while [ -f "$EXEC_PATH" ]; do
 		unset SDL_AUDIODRIVER MINARCH_PRELOAD
 		if [ "$GAME_WIFI_OFF" = 1 ]; then
 			rm -f /tmp/game-wifi-off
-			# back on in the background so the menu is not held up; not when the loop is about to shut down
-			[ -f "$EXEC_PATH" ] && sh "$SYSTEM_PATH/bin/wifi-up.sh" &
+			# Back on a few seconds after the menu is up, not in the instant it starts (radio power-up, USB
+			# enumeration and the supplicant land on the menu start otherwise); not when the loop is about to shut
+			# down. /tmp/wifi-restore-pending holds the job's number: a game started meanwhile removes it (above),
+			# and the job only acts on its own number.
+			if [ -f "$EXEC_PATH" ]; then
+				GAME_WIFI_SEQ=$((${GAME_WIFI_SEQ:-0} + 1))
+				echo "$GAME_WIFI_SEQ" > /tmp/wifi-restore-pending
+				( sleep 3
+				  { read -r _t < /tmp/wifi-restore-pending; } 2>/dev/null && [ "$_t" = "$GAME_WIFI_SEQ" ] && [ -f "$EXEC_PATH" ] || exit 0
+				  rm -f /tmp/wifi-restore-pending
+				  # a game that lasted under a second: let its off finish first (bounded, 5 s)
+				  _i=0; while kill -0 "$GAME_WIFI_OFF_PID" 2>/dev/null && [ "$_i" -lt 5 ]; do sleep 1; _i=$((_i + 1)); done
+				  exec sh "$SYSTEM_PATH/bin/wifi-up.sh" ) &
+			fi
 		fi
 		rm -f $NEXT_PATH
 		if [ -f "/tmp/using-swap" ]; then

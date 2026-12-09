@@ -555,29 +555,45 @@ devmode && zero_boot_receipt
 # and the reconnect monitor from starting the radio again; bin/suspend only restores a supplicant that was
 # running, so a sleep in a game wakes with WiFi still off. Only with wifi.txt present: WiFi off in Settings
 # (wifi.txt.off) or never set up is left alone, and nothing is restored that this did not turn off.
+# NEVER ON THE LAUNCH PATH (Dan, 2026-12-08: the first version made opening and closing games slow). Turning the
+# radio off took 1.25 s on the Plus before the game could start (1.0 s of it waiting for the supplicant to exit),
+# so it runs in the background now and the game starts at once. Back on is TrimUI's shape (D68): a few seconds
+# after the menu is up, not in the same instant it starts; /tmp/wifi-restore-pending holds the job's number, a
+# game started meanwhile removes it, and the job only acts on its own number.
 GAME_WIFI_OFF=0
+GAME_WIFI_SEQ=0
+GAME_WIFI_OFF_PID=
 game_wifi_off() { # $1 = the command (or pak) about to run
 	GAME_WIFI_OFF=0
 	case "$1" in *"/Emus/"*) ;; *) return 0 ;; esac
 	[ -f "$WIFI_TXT" ] && [ ! -f "$SHARED_USERDATA_PATH/keep-wifi-in-games" ] && [ ! -x /opt/muos/script/system/network.sh ] || return 0
 	GAME_WIFI_OFF=1
 	touch /tmp/game-wifi-off
+	rm -f /tmp/wifi-restore-pending # the previous game's restore has not run yet: it never will
 	# a bring-up still running (boot with auto-resume, or the previous game exit) dies first, or it starts the
 	# supplicant again behind us. Device Sync's background reconnect too (it runs for up to 40 s after the pak
 	# exits and does not know the marker); the restore at game exit brings the home network back instead.
-	for _c in /proc/[0-9]*/cmdline; do
+	( for _c in /proc/[0-9]*/cmdline; do
 		case "$(tr '\0' ' ' < "$_c" 2>/dev/null)" in *bin/wifi-up.sh*|*"sync-net.sh restore-wifi"*) _k=${_c#/proc/}; kill "${_k%/cmdline}" 2>/dev/null ;; esac
-	done
-	sh "$SYSTEM_PATH/bin/wifi-up.sh" stop
-	command -v rfkill >/dev/null 2>&1 && rfkill block wifi 2>/dev/null # wifi-up.sh unblocks it
-	echo "wifi: off for the game" >> "$LOG"
+	  done
+	  sh "$SYSTEM_PATH/bin/wifi-up.sh" stop
+	  command -v rfkill >/dev/null 2>&1 && rfkill block wifi 2>/dev/null # wifi-up.sh unblocks it
+	  echo "wifi: off for the game" >> "$LOG" ) >/dev/null 2>&1 &
+	GAME_WIFI_OFF_PID=$!
 }
 game_wifi_on() {
 	[ "$GAME_WIFI_OFF" = 1 ] || return 0
 	GAME_WIFI_OFF=0
 	rm -f /tmp/game-wifi-off
-	# back on in the background so the menu is not held up; not when the game asked for power off
-	[ -f /tmp/poweroff ] || sh "$SYSTEM_PATH/bin/wifi-up.sh" >/dev/null 2>&1 &
+	[ -f /tmp/poweroff ] && return 0 # the game asked for power off
+	GAME_WIFI_SEQ=$((GAME_WIFI_SEQ + 1))
+	echo "$GAME_WIFI_SEQ" > /tmp/wifi-restore-pending
+	( sleep 3
+	  { read -r _t < /tmp/wifi-restore-pending; } 2>/dev/null && [ "$_t" = "$GAME_WIFI_SEQ" ] && [ ! -f /tmp/poweroff ] || exit 0
+	  rm -f /tmp/wifi-restore-pending
+	  # a game that lasted under a second: let its off finish first (bounded, 5 s)
+	  _i=0; while kill -0 "$GAME_WIFI_OFF_PID" 2>/dev/null && [ "$_i" -lt 25 ]; do sleep 0.2 2>/dev/null || sleep 1; _i=$((_i + 1)); done
+	  exec sh "$SYSTEM_PATH/bin/wifi-up.sh" >/dev/null 2>&1 ) &
 }
 
 # --- boot straight into the game ---------------------------------------------------------------
