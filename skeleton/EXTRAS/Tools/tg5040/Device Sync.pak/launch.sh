@@ -189,13 +189,19 @@ stay_off(){ [ "$DS_STAY" = 1 ] && rm -f /tmp/stay_awake; [ -n "$MUOS_INHIBIT_PID
 # >>> pure logic
 
 fmt_kb(){ if [ "$1" -ge 1048576 ]; then printf '%s.%s GB' "$(( $1 / 1048576 ))" "$(( ($1 % 1048576) * 10 / 1048576 ))"; elif [ "$1" -ge 1024 ]; then printf '%s MB' "$(( $1 / 1024 ))"; else printf '%s KB' "$1"; fi; }
-# <KB left> [KB/s measured]: the rate comes from the last ~60 s of the transfer (prog keeps samples); the old
-# fixed 1.2 MB/s said "6 h" for a copy that was moving at 3.2 MB/s (2026-09-22). Until 5 s of samples
+# <KB left> [KB/s measured]: the rate is the average over the whole transfer so far (prog keeps samples); the
+# old fixed 1.2 MB/s said "6 h" for a copy that was moving at 3.2 MB/s (2026-09-22). Until 5 s of samples
 # exist it falls back to that constant; a hint, never a promise.
 eta(){ r=${2:-0}; [ "$r" -gt 0 ] 2>/dev/null || r=1200
 	if [ "${1:-0}" -le "$r" ]; then printf 'moments'; return 0; fi
 	s=$(( $1 / r ))
 	if [ "$s" -lt 90 ]; then printf 'about a minute'; elif [ "$s" -lt 5400 ]; then printf 'about %s min' "$(( (s + 59) / 60 ))"; else printf 'about %s h' "$(( (s + 1799) / 3600 ))"; fi; }
+# <samples file of "epoch KB">: KB/s from the last sample before the first byte moved to the newest one (so a
+# wait before the copy starts is not counted), 0 until 5 s of progress exist. The
+# whole transfer, not a 60 s window: no samples land while a chunk unpacks, so a window that straddled the
+# pause saw a second or two of progress over a minute and the screen said "71 h left" at 0.8 MB/s (Brick to
+# RG35XX H, 2026-12-09). The unpack time is part of the copy, so the long average is also the honest one.
+rate_kbs(){ awk 'NR==1 { k0=$2 } $2==k0 { t0=$1 } { t1=$1; k1=$2 } END { if (NR && t1-t0 >= 5 && k1 > k0) printf "%d", (k1-k0)/(t1-t0); else print 0 }' "$1" 2>/dev/null </dev/null || printf 0; }
 # engine class -> the word the user sees, and the order the categories are listed in
 cat_label(){ case "$1" in
 	save) printf 'Saves' ;; rom) printf 'Games' ;; config) printf 'Game settings' ;;
@@ -691,7 +697,7 @@ prog(){ PLABEL="$1"; shown=$(( ${DONE_KB:-0} + ${PART_KB:-0} )); [ "$shown" -gt 
 	# and froze the host mid-sync, B included (Brick Pro, 2026-09-22)
 	[ -n "${RATE_F:-}" ] || RATE_F="$W/rate"
 	pnow=$(now); printf '%s %s\n' "$pnow" "$shown" >> "$RATE_F" 2>/dev/null
-	rate=$(awk -v n="$pnow" '$1 >= n-60 && !f { t0=$1; k0=$2; f=1 } { t1=$1; k1=$2 } END { if (f && t1-t0 >= 5 && k1 > k0) printf "%d", (k1-k0)/(t1-t0); else print 0 }' "$RATE_F" 2>/dev/null </dev/null)
+	rate=$(rate_kbs "$RATE_F")
 	left=$((TOT_KB - shown)); [ "$left" -lt 0 ] && left=0   # per-file rounding can overshoot the total
 	# published for the other device: its "waiting for X to finish" can then show what X is doing
 	# only while THIS device is receiving (PROG_PUB, set in pull_plan): the host's own estimate of the joiner's
