@@ -533,7 +533,8 @@ hget_x(){ # <secs> <url> <rx counter file>
 	xs=$1; xf=$3; rm -f "$W/bx.pid" "$W/bx.rc"
 	# the subshell records wget's pid (so a stop can kill it even while it is blocked on a dead socket and
 	# would never hit SIGPIPE) and its status (so a cut download is not mistaken for a clean end)
-	( wget -q -O - "$2" 2>/dev/null & echo $! > "$W/bx.pid"; wait $!; echo $? > "$W/bx.rc" ) | tar -xf - -C "$STAGE" 2>/dev/null &
+	# cat drains whatever follows the end of the archive, so tar closing early never fails a whole chunk
+	( wget -q -O - "$2" 2>/dev/null & echo $! > "$W/bx.pid"; wait $!; echo $? > "$W/bx.rc" ) | { tar -xf - -C "$STAGE" 2>/dev/null; xq=$?; cat > /dev/null; exit $xq; } &
 	xpid=$!
 	x0=$(cat "$xf" 2>/dev/null); xl=$x0; xck=0; xstall=0; PART_KB=0; HX_KB=0   # HX_KB outlives hx_kill: how much arrived
 	while kill -0 "$xpid" 2>/dev/null && [ "$xck" -lt "$xs" ]; do
