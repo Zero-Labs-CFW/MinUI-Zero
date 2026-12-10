@@ -1820,7 +1820,12 @@ int main (int argc, char *argv[]) {
 						}
 					}
 				}
-				if (PAD_justRepeated(BTN_LEFT)) {
+				// a held UP/DOWN owns the list: on a soft d-pad (Miyoo Mini Plus) the thumb also closes
+				// LEFT/RIGHT, and a page jump then fights the row step (bottom, top, bottom)
+				if (PAD_isPressed(BTN_UP|BTN_DOWN)) {
+					// no paging
+				}
+				else if (PAD_justRepeated(BTN_LEFT)) {
 					selected -= row_count;
 					if (selected<0) {
 						selected = 0;
