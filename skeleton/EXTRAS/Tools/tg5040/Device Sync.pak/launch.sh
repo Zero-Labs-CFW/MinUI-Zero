@@ -520,6 +520,41 @@ hget_c(){ # <secs> <dst> <url>; 0 done, 1 deadline or stalled, 3 stopped by the 
 	done
 	if kill -0 "$wpid" 2>/dev/null; then kill -9 "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null; return 1; fi
 	wait "$wpid"; }
+# A bundle chunk STREAMED into staging: wget pipes straight into tar, so a chunk unpacks while it arrives.
+# Download-then-unpack wrote every bundle byte to the card twice (the chunk file, then the files in it) and
+# left the radio idle while each chunk unpacked (Brick to RG35XX H, 2026-12-09). Same URL, same bytes on the
+# wire, so a sender on any build serves it. There is no growing file to watch, so the bar and the stall rule
+# read the receiving interface's rx byte counter (<rx file>); the peer's few status polls stay far under the
+# 16 KB-per-second "still moving" line. A cut stream can leave its last file short in staging, which
+# resume-check refetches by size like any other partial (and a short file is a true prefix, so a big one
+# resumes by Range). rc 0 = wget AND tar both finished cleanly, 3 = stopped by the user, 1 = anything else.
+# x-prefixed names, never k/i/ck: no locals in busybox sh (see hget).
+hget_x(){ # <secs> <url> <rx counter file>
+	xs=$1; xf=$3; rm -f "$W/bx.pid" "$W/bx.rc"
+	# the subshell records wget's pid (so a stop can kill it even while it is blocked on a dead socket and
+	# would never hit SIGPIPE) and its status (so a cut download is not mistaken for a clean end)
+	( wget -q -O - "$2" 2>/dev/null & echo $! > "$W/bx.pid"; wait $!; echo $? > "$W/bx.rc" ) | tar -xf - -C "$STAGE" 2>/dev/null &
+	xpid=$!
+	x0=$(cat "$xf" 2>/dev/null); xl=$x0; xck=0; xstall=0; PART_KB=0
+	while kill -0 "$xpid" 2>/dev/null && [ "$xck" -lt "$xs" ]; do
+		stopped && { hx_kill; return 3; }
+		sleep 1; xck=$((xck+1))
+		xr=$(cat "$xf" 2>/dev/null); case "$xr" in ''|*[!0-9]*) xr=$xl ;; esac
+		# awk: byte counters overflow 32-bit shell math; ~4% of the bytes are TCP/WiFi framing (as the host's bar)
+		xv=$(awk -v a="$x0" -v l="$xl" -v b="$xr" 'BEGIN { k = (b - a) / 1024 * 25 / 26; if (k < 0) k = 0; printf "%d %d", k, (b - l < 16384) }')
+		PART_KB=${xv% *}; xl=$xr
+		if [ "${xv#* }" = 1 ]; then xstall=$((xstall+1)); else xstall=0; fi
+		[ -n "${PLABEL:-}" ] && prog "$PLABEL"
+		[ "$xstall" -ge 30 ] && { hx_kill; return 1; }
+	done
+	if kill -0 "$xpid" 2>/dev/null; then hx_kill; return 1; fi   # deadline
+	wait "$xpid"; xt=$?
+	[ "$xt" = 0 ] && [ "$(cat "$W/bx.rc" 2>/dev/null)" = 0 ]; }
+hx_kill(){ # wget first: killing only tar leaves a wget blocked on a dead socket, and `wait` would hang on it
+	xi=0; xw=$(cat "$W/bx.pid" 2>/dev/null)
+	while [ -z "$xw" ] && [ "$xi" -lt "$NAPN" ]; do nap; xi=$((xi+1)); xw=$(cat "$W/bx.pid" 2>/dev/null); done
+	[ -n "$xw" ] && kill -9 "$xw" 2>/dev/null
+	kill -9 "$xpid" 2>/dev/null; wait "$xpid" 2>/dev/null; PART_KB=0; }
 
 # poll for a file the peer may still be writing (it builds its export while we build ours)
 fetch(){ i=0; while [ "$i" -lt "$3" ]; do
@@ -861,10 +896,27 @@ pull_plan(){ # <base url> <plan> <status label> : stage every planned file
 	if [ "$bn" -gt 1 ] && [ "${missing:-$bn}" -gt 20 ]; then
 		BT="$DS_DIR/bundle.tar"; rm -f "$BT"
 		bdl=$(( $(plan_kb "$2") / 50 + 40 ))     # assume >= 50 KB/s, plus slack: never shorter than the data
+		# stream each chunk into staging (hget_x) while the interface we receive on has a readable byte
+		# counter; from the first stream that does not end cleanly on, the old download-then-unpack below
+		# (a 404 past the last chunk lands there too and simply 404s once more, which ends the loop)
+		RXF="/sys/class/net/$STA_IF/statistics/rx_bytes"; [ "${ROLE:-}" = host ] && RXF="/sys/class/net/$AP_IF/statistics/rx_bytes"
+		BSTREAM=1; case "$(cat "$RXF" 2>/dev/null)" in ''|*[!0-9]*) BSTREAM=0 ;; esac
+		mkdir -p "$STAGE" 2>/dev/null
 		prog "$3"
 		k=1
 		while :; do
 			bu="$1/_dsync_bundle.tar"; [ "$k" -gt 1 ] && bu="$1/_dsync_bundle.tar.$k"
+			if [ "$BSTREAM" = 1 ]; then
+				hget_x "$bdl" "$bu" "$RXF"; hrc=$?
+				[ "$hrc" = 3 ] && { stop_ui; dbg "pull: stopped by user during bundle $k"; return 2; }
+				if [ "$hrc" = 0 ]; then
+					PULL_BUNDLED=1; dbg "pull: bundle $k streamed into staging, about $PART_KB KB"
+					DONE_KB=$((DONE_KB + PART_KB)); PART_KB=0; prog "$3"
+					k=$((k+1)); [ "$k" -le 64 ] || break; continue
+				fi
+				dbg "pull: bundle $k did not stream cleanly (or there is no chunk $k), fetching it whole"
+				BSTREAM=0; PART_KB=0
+			fi
 			hget_c "$bdl" "$BT" "$bu"; hrc=$?
 			[ "$hrc" = 3 ] && { rm -f "$BT"; stop_ui; dbg "pull: stopped by user during bundle $k"; return 2; }
 			[ "$hrc" = 0 ] && [ -s "$BT" ] || break
