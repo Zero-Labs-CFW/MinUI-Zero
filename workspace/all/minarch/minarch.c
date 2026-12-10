@@ -5539,7 +5539,7 @@ static int OptionShortcuts_openMenu(MenuList* list, int i) {
 	return MENU_CALLBACK_NOP;
 }
 
-// Save for console: when other consoles have been played, a checklist with this console first and
+// Save for console: when other consoles have games on the card, a checklist with this console first and
 // On, the others Off. A saves this console as always (when On) and copies the shortcuts and the
 // global-owned Frontend options into each other console set On. B writes nothing.
 #define SAVE_ALL_MAX 128
@@ -5562,39 +5562,46 @@ static MenuList SaveAll_menu = {
 static int SaveAll_compare(const void* a, const void* b) {
 	return strcasecmp(((SaveAllConsole*)a)->name, ((SaveAllConsole*)b)->name);
 }
-// As the launcher names the console: the Roms folder whose tag the config dir starts with, eg.
-// GB-gambatte -> "Game Boy (GB)" -> Game Boy. No such folder: the config dir itself, and returns 0.
-static int SaveAll_name(SaveAllConsole* console) {
-	int found = 0;
-	char tag[256];
-	snprintf(tag, sizeof(tag), "%s", console->dir);
-	char* dash = strchr(tag, '-');
-	if (dash) *dash = '\0';
-	char name[256];
-	snprintf(name, sizeof(name), "%s", console->dir);
-	DIR* roms = opendir(ROMS_PATH);
+// The config dir of the console a Roms folder opens, eg. "Game Boy (GB)" -> GB-gambatte, from the
+// core its pak starts minarch with. Returns 0 when the folder has no games or no minarch pak.
+static int SaveAll_dir(char* folder, char* dir, size_t size) {
+	char path[MAX_PATH];
+	int n = snprintf(path, sizeof(path), ROMS_PATH "/%s", folder);
+	if (n<0 || n>=(int)sizeof(path)) return 0;
+	int has = 0;
+	DIR* games = opendir(path);
 	struct dirent* entry;
-	while (roms && (entry = readdir(roms))) {
-		if (entry->d_name[0]=='.') continue;
-		char emu[MAX_PATH];
-		getEmuName(entry->d_name, emu);
-		if (!exactMatch(emu, tag)) continue;
-		char display[256];
-		getDisplayName(entry->d_name, display);
-		char* trimmed = display;
-		trimSortingMeta(&trimmed);
-		snprintf(name, sizeof(name), "%s", trimmed);
-		found = 1;
-		break;
+	while (games && !has && (entry = readdir(games))) has = !hide(entry->d_name);
+	if (games) closedir(games);
+	if (!has) return 0;
+
+	char tag[MAX_PATH];
+	getEmuName(folder, tag);
+	getEmuPath(tag, path);
+	char* launch = exists(path) ? allocFile(path) : NULL;
+	if (!launch) return 0;
+	char* exe = containsString(launch, "minarch.elf") ? strstr(launch, "\nEMU_EXE=") : NULL;
+	n = 0;
+	if (exe) {
+		exe += strlen("\nEMU_EXE=");
+		while (exe[n] && !strchr(" \t\r\n\"#;", exe[n])) n++;
 	}
-	if (roms) closedir(roms);
-	if (strlen(name) > SAVE_ALL_NAME) {
+	if (n) n = snprintf(dir, size, "%s-%.*s", tag, n, exe) < (int)size;
+	free(launch);
+	return n;
+}
+// As the launcher names the console: "Game Boy (GB)" -> Game Boy.
+static void SaveAll_name(SaveAllConsole* console, char* folder) {
+	char name[256];
+	getDisplayName(folder, name);
+	char* trimmed = name;
+	trimSortingMeta(&trimmed);
+	if (strlen(trimmed) > SAVE_ALL_NAME) {
 		int cut = SAVE_ALL_NAME - 3;
-		while (cut>0 && (name[cut] & 0xC0)==0x80) cut--; // never split a UTF-8 character
-		strcpy(name + cut, "...");
+		while (cut>0 && (trimmed[cut] & 0xC0)==0x80) cut--; // never split a UTF-8 character
+		strcpy(trimmed + cut, "...");
 	}
-	snprintf(console->name, sizeof(console->name), "%s", name);
-	return found;
+	snprintf(console->name, sizeof(console->name), "%s", trimmed);
 }
 // Returns the message to show, or NULL when the player backed out.
 static char* SaveAll_run(void) {
@@ -5605,22 +5612,26 @@ static char* SaveAll_run(void) {
 	char* self = strrchr(core.config_dir, '/');
 	self = self ? self+1 : core.config_dir;
 
-	// row 0 is this console, the rest every other console that has a saved cfg or has been played
+	// row 0 is this console, the rest every other console with games on the card
 	SaveAllConsole* consoles = calloc(SAVE_ALL_MAX, sizeof(SaveAllConsole));
 	if (!consoles) return "Could not save.";
 	snprintf(consoles[0].dir, sizeof(consoles[0].dir), "%s", self);
-	SaveAll_name(&consoles[0]);
+	SaveAll_name(&consoles[0], self);
 	int count = 1;
-	DIR* userdata = opendir(USERDATA_PATH);
+	DIR* roms = opendir(ROMS_PATH);
 	struct dirent* entry;
-	while (userdata && count<SAVE_ALL_MAX && (entry = readdir(userdata))) {
-		if (entry->d_name[0]=='.' || !strchr(entry->d_name, '-') || exactMatch(entry->d_name, self)) continue;
-		int n = snprintf(path, sizeof(path), USERDATA_PATH "/%s/minarch%s.cfg", entry->d_name, suffix);
-		if (n<0 || n>=(int)sizeof(path)) continue;
-		snprintf(consoles[count].dir, sizeof(consoles[count].dir), "%s", entry->d_name);
-		if (SaveAll_name(&consoles[count]) || exists(path)) count++;
+	while (roms && count<SAVE_ALL_MAX && (entry = readdir(roms))) {
+		if (hide(entry->d_name)) continue;
+		SaveAllConsole* console = &consoles[count];
+		if (!SaveAll_dir(entry->d_name, console->dir, sizeof(console->dir))) continue;
+		int row = 0;
+		while (row<count && !exactMatch(consoles[row].dir, console->dir)) row++;
+		if (row==0) SaveAll_name(&consoles[0], entry->d_name);
+		if (row<count) continue; // this console, or a second folder for one already listed
+		SaveAll_name(console, entry->d_name);
+		count++;
 	}
-	if (userdata) closedir(userdata);
+	if (roms) closedir(roms);
 	// two cores for one console: tell them apart by core
 	char shared[SAVE_ALL_MAX] = {0};
 	for (int i=0; i<count; i++) {
@@ -5672,6 +5683,8 @@ static char* SaveAll_run(void) {
 	for (int i=1; i<count; i++) {
 		if (!items[i].value) continue;
 		files++;
+		snprintf(path, sizeof(path), USERDATA_PATH "/%s", consoles[i].dir);
+		mkdir_p(path); // a console never played has no folder yet
 		snprintf(path, sizeof(path), USERDATA_PATH "/%s/minarch%s.cfg", consoles[i].dir, suffix);
 		if (Config_pushFile(path, lines, exists(path) ? n : n+1, 0)) failed++;
 	}
