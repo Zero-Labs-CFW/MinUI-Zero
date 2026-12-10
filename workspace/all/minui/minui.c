@@ -428,6 +428,7 @@ static Array* recents; // RecentArray
 static int quit = 0;
 static int can_resume = 0;
 static int should_resume = 0; // set to 1 on BTN_RESUME but only if can_resume==1
+static int resume_slot = -1; // the state picker's choice; -1 resumes the slot in slot_path
 static int simple_mode = 0;
 // Rows a list shows. no-hints (Settings > Menu Hints Off) gives the footer's slot to one more row. That
 // fits wherever ROW_PITCH <= PILL_SIZE + PADDING, the footer plus the gap above it (every platform: the widest
@@ -1097,36 +1098,41 @@ static SDL_Surface* ui_screen = NULL;
 // game launches in 707ms warm vs 4348ms cold, and core_open alone is 513ms cold vs 216ms warm.
 // This is pure readahead: no process stays resident and the kernel can evict it under pressure,
 // so it costs nothing the thesis cares about (power, heat, resident memory).
-static void prefetchCore(char* emu_name) {
-	static char last[64] = "";
-	if (!emu_name || !emu_name[0]) return;
-	if (exactMatch(last, emu_name)) return;   // already warmed this one
-	strncpy(last, emu_name, sizeof(last)-1); last[sizeof(last)-1] = '\0';
-
+// The core is named in the pak: either `EMU_EXE=<core>` (standard boilerplate) or an inline
+// `<core>_libretro.so` argument (the h700 paks). Accept both. core needs 128 bytes; "" when unknown.
+static void getCoreName(char* emu_name, char* core) {
+	core[0] = '\0';
 	char pak_path[MAX_PATH];
 	getEmuPath(emu_name, pak_path);
 	FILE* f = fopen(pak_path, "r");
 	if (!f) return;
-	// The core is named in the pak: either `EMU_EXE=<core>` (standard boilerplate) or an inline
-	// `<core>_libretro.so` argument (the h700 paks). Accept both.
-	char line[512], core[128] = "";
+	char line[512];
 	while (fgets(line, sizeof(line), f)) {
 		char* m = strstr(line, "_libretro.so");
 		if (m) {
 			char* start = m;
 			while (start > line && (isalnum((unsigned char)start[-1]) || start[-1]=='_' || start[-1]=='-')) start--;
 			size_t n = (size_t)(m - start);
-			if (n && n < sizeof(core)-16) { memcpy(core, start, n); core[n] = '\0'; }
+			if (n && n < 128-16) { memcpy(core, start, n); core[n] = '\0'; }
 			break;
 		}
 		if (!strncmp(line, "EMU_EXE=", 8)) {
 			char* v = line + 8;
 			char* nl = strpbrk(v, " \t\r\n");
 			if (nl) *nl = '\0';
-			if (v[0]) snprintf(core, sizeof(core), "%s", v);
+			if (v[0]) snprintf(core, 128, "%s", v);
 		}
 	}
 	fclose(f);
+}
+static void prefetchCore(char* emu_name) {
+	static char last[64] = "";
+	if (!emu_name || !emu_name[0]) return;
+	if (exactMatch(last, emu_name)) return;   // already warmed this one
+	strncpy(last, emu_name, sizeof(last)-1); last[sizeof(last)-1] = '\0';
+
+	char core[128];
+	getCoreName(emu_name, core);
 	if (!core[0]) return;
 
 	// CORES_PATH is an environment variable (set by the frontend/pak), not a compile-time define.
@@ -1235,6 +1241,130 @@ static void readyResume(Entry* entry) {
 	readyResumePath(entry->path, entry->type);
 }
 
+// Save state picker: hold X on a resumable game to choose which slot to resume (issue #6). Reads the
+// same files minarch's Save/Load menu writes: the state is <tag>-<core>/<rom>.st<N> under
+// SHARED_USERDATA_PATH (hidden while a <state>.txn marker says a multi-disc save is incomplete) and its
+// preview is .minui/<EMU>/<rom>.<N>.bmp, a raw core frame. Only the shown slot's preview is resident,
+// and only while the picker is open.
+#define STATE_SLOT_COUNT 8 // minarch's MENU_SLOT_COUNT
+#define RESUME_HOLD_MS 500 // X held this long opens the picker; a tap still resumes on release
+#define PICKER_RADIUS 4 // the window and pagination match minarch's in-game Save/Load preview
+#define PICKER_PAGINATION 6
+static struct {
+	int open;
+	int slot; // the slot shown
+	int has[STATE_SLOT_COUNT];
+	char base[MAX_PATH]; // .minui/<EMU>/<rom>, slot_path without ".txt"
+	SDL_Surface* preview; // the shown slot's preview, scaled to fit the window, or NULL
+} picker;
+
+static void Picker_close(void) {
+	if (picker.preview) SDL_FreeSurface(picker.preview);
+	picker.preview = NULL;
+	picker.open = 0;
+}
+// the largest preview that fits between the header and footer pills
+static int Picker_maxWidth(SDL_Surface* screen) { return screen->w - SCALE1(PADDING*2 + PICKER_RADIUS*2); }
+static int Picker_maxHeight(SDL_Surface* screen) {
+	return screen->h - SCALE1((PADDING + PILL_SIZE + PADDING)*2 + PICKER_RADIUS*3 + PICKER_PAGINATION);
+}
+static void Picker_loadPreview(SDL_Surface* screen) {
+	if (picker.preview) SDL_FreeSurface(picker.preview);
+	picker.preview = NULL;
+
+	char bmp_path[MAX_PATH];
+	if (snprintf(bmp_path, sizeof(bmp_path), "%s.%d.bmp", picker.base, picker.slot) >= (int)sizeof(bmp_path)) return;
+	if (!exists(bmp_path)) return;
+	SDL_Surface* bmp = IMG_Load(bmp_path);
+	SDL_Surface* src = bmp ? SDL_ConvertSurface(bmp, screen->format, 0) : NULL;
+	if (bmp) SDL_FreeSurface(bmp);
+	if (!src) return;
+
+	// Fit the frame, keeping its shape. A frame at least twice as wide as it is tall (PS1 512x240,
+	// 640x240) is a double-width mode, so halve its aspect width.
+	int aw = src->w >= src->h*2 ? src->w/2 : src->w;
+	int mw = Picker_maxWidth(screen);
+	int mh = Picker_maxHeight(screen);
+	int w = mw;
+	int h = aw>0 ? mw * src->h / aw : 0;
+	if (h>mh) { h = mh; w = mh * aw / src->h; }
+	if (w>0 && h>0) picker.preview = SDL_CreateRGBSurface(0, w, h, screen->format->BitsPerPixel,
+		screen->format->Rmask, screen->format->Gmask, screen->format->Bmask, screen->format->Amask);
+	if (picker.preview) { // nearest neighbor, once per slot change
+		int bpp = src->format->BytesPerPixel;
+		for (int y=0; y<h; y++) {
+			uint8_t* d = (uint8_t*)picker.preview->pixels + y * picker.preview->pitch;
+			uint8_t* s = (uint8_t*)src->pixels + (y * src->h / h) * src->pitch;
+			for (int x=0; x<w; x++) memcpy(d + x*bpp, s + (x * src->w / w) * bpp, bpp);
+		}
+	}
+	SDL_FreeSurface(src);
+}
+static int Picker_open(Entry* entry, SDL_Surface* screen) {
+	Picker_close();
+	char emu_name[MAX_PATH], core[128];
+	getEmuName(entry->path, emu_name);
+	getCoreName(emu_name, core);
+	size_t len = strlen(slot_path);
+	if (!core[0] || len<5) return 0;
+	snprintf(picker.base, sizeof(picker.base), "%.*s", (int)len-4, slot_path);
+	char* rom_file = strrchr(picker.base, '/') + 1;
+
+	int count = 0;
+	for (int i=0; i<STATE_SLOT_COUNT; i++) {
+		char state_path[MAX_PATH], txn_path[MAX_PATH+8];
+		snprintf(state_path, sizeof(state_path), "%s/%s-%s/%s.st%d", SHARED_USERDATA_PATH, emu_name, core, rom_file, i);
+		snprintf(txn_path, sizeof(txn_path), "%s.txn", state_path);
+		picker.has[i] = exists(state_path) && !exists(txn_path);
+		count += picker.has[i];
+	}
+	if (!count) return 0;
+
+	// start on the slot a tap would resume
+	picker.slot = getInt(slot_path);
+	if (picker.slot<0 || picker.slot>=STATE_SLOT_COUNT || !picker.has[picker.slot]) {
+		picker.slot = 0;
+		while (!picker.has[picker.slot]) picker.slot += 1;
+	}
+	picker.open = 1;
+	Picker_loadPreview(screen);
+	return 1;
+}
+static void Picker_step(int dir, SDL_Surface* screen) { // to the next slot that has a state, wrapping
+	int slot = picker.slot;
+	do slot = (slot + dir + STATE_SLOT_COUNT) % STATE_SLOT_COUNT; while (!picker.has[slot]);
+	if (slot==picker.slot) return;
+	picker.slot = slot;
+	Picker_loadPreview(screen);
+}
+static void Picker_draw(SDL_Surface* screen) {
+	int hw = Picker_maxHeight(screen) * 4 / 3; // no preview: a 4:3 box
+	if (hw > Picker_maxWidth(screen)) hw = Picker_maxWidth(screen);
+	int hh = hw * 3 / 4;
+	if (picker.preview) { hw = picker.preview->w; hh = picker.preview->h; }
+	int pw = hw + SCALE1(PICKER_RADIUS*2);
+	int ph = hh + SCALE1(PICKER_RADIUS*3 + PICKER_PAGINATION);
+	int ox = (screen->w - pw) / 2;
+	int oy = (screen->h - ph) / 2;
+	GFX_blitRect(ASSET_STATE_BG, screen, &(SDL_Rect){ox,oy,pw,ph});
+	ox += SCALE1(PICKER_RADIUS);
+	oy += SCALE1(PICKER_RADIUS);
+	if (picker.preview) SDL_BlitSurface(picker.preview, NULL, screen, &(SDL_Rect){ox,oy});
+	else {
+		SDL_Rect preview_rect = {ox,oy,hw,hh};
+		SDL_FillRect(screen, &preview_rect, 0);
+		GFX_blitMessage(font.large, "No Preview", screen, &preview_rect);
+	}
+	ox += (hw - SCALE1(15*STATE_SLOT_COUNT)) / 2;
+	oy += hh + SCALE1(PICKER_RADIUS);
+	for (int i=0; i<STATE_SLOT_COUNT; i++) {
+		if (i==picker.slot) GFX_blitAsset(ASSET_PAGE, NULL, screen, &(SDL_Rect){ox+SCALE1(i*15),oy});
+		else GFX_blitAsset(ASSET_DOT, NULL, screen, &(SDL_Rect){ox+SCALE1(i*15)+4,oy+SCALE1(2)});
+	}
+	GFX_blitButtonGroup((char*[]){ "B","CANCEL", NULL }, 0, screen, 0);
+	GFX_blitButtonGroup((char*[]){ "A","LOAD", NULL }, 0, screen, 1);
+}
+
 static void saveLast(char* path);
 static void loadLast(void);
 
@@ -1314,7 +1444,12 @@ static void openRom(char* path, char* last) {
 	
 	if (should_resume) {
 		char slot[16];
-		getFile(slot_path, slot, 16);
+		if (resume_slot>=0) { // the picker's choice becomes the game's current slot, as the in-game Load does
+			snprintf(slot, sizeof(slot), "%d", resume_slot);
+			putFile(slot_path, slot);
+			resume_slot = -1;
+		}
+		else getFile(slot_path, slot, 16);
 		putFile(RESUME_SLOT_PATH, slot);
 		should_resume = 0;
 
@@ -1701,6 +1836,7 @@ int main (int argc, char *argv[]) {
 	int show_version = 0;
 	int show_clear = 0; // 1=confirmation, 2=write error
 	int show_setting = 0; // 1=brightness,2=volume
+	uint32_t resume_held_at = 0; // when X went down on a resumable game, 0 when not held
 	int was_online = PLAT_isOnline();
 	
 	if (boot_timing) LOG_info("- loop start: %lu\n", SDL_GetTicks() - main_begin);
@@ -1755,7 +1891,24 @@ int main (int argc, char *argv[]) {
 		if (was_online!=is_online) dirty = 1;
 		was_online = is_online;
 		
-		if (show_version) {
+		if (picker.open) {
+			if (PAD_justPressed(BTN_B) || PAD_tappedMenu(now)) {
+				Picker_close();
+				dirty = 1;
+			}
+			else if (PAD_justPressed(BTN_A)) {
+				resume_slot = picker.slot;
+				should_resume = 1;
+				Picker_close();
+				Entry_open(top->entries->items[top->selected]);
+				dirty = 1;
+			}
+			else if (PAD_justPressed(BTN_LEFT) || PAD_justPressed(BTN_RIGHT)) {
+				Picker_step(PAD_justPressed(BTN_LEFT) ? -1 : 1, screen);
+				dirty = 1;
+			}
+		}
+		else if (show_version) {
 			if (PAD_justPressed(BTN_B) || PAD_tappedMenu(now)) {
 				show_version = 0;
 				dirty = 1;
@@ -1902,7 +2055,16 @@ int main (int argc, char *argv[]) {
 	
 			if (dirty && total>0) readyResume(top->entries->items[top->selected]);
 
-			if (total>0 && can_resume && PAD_justReleased(BTN_RESUME)) {
+			// X resumes on release, so telling a hold from a tap costs a tap nothing. A press only
+			// counts when it started here, so the release after the picker closes resumes nothing.
+			if (total>0 && can_resume && PAD_justPressed(BTN_RESUME)) resume_held_at = now ? now : 1;
+			if (!can_resume) resume_held_at = 0;
+			if (resume_held_at && PAD_isPressed(BTN_RESUME) && now-resume_held_at>=RESUME_HOLD_MS) {
+				resume_held_at = 0; // a hold never resumes, even when there is nothing to pick
+				if (Picker_open(top->entries->items[top->selected], screen)) dirty = 1;
+			}
+			else if (total>0 && resume_held_at && PAD_justReleased(BTN_RESUME)) {
+				resume_held_at = 0;
 				should_resume = 1;
 				Entry_open(top->entries->items[top->selected]);
 				dirty = 1;
@@ -1939,7 +2101,7 @@ int main (int argc, char *argv[]) {
 			// simple thumbnail support a thumbnail for a file or folder named NAME.EXT needs a corresponding /.res/NAME.EXT.png 
 			// that is no bigger than platform FIXED_HEIGHT x FIXED_HEIGHT
 			int had_thumb = 0;
-			if (!show_version && !show_clear && total>0) {
+			if (!show_version && !show_clear && !picker.open && total>0) {
 				Entry* entry = top->entries->items[top->selected];
 				char res_path[MAX_PATH];
 				
@@ -1974,8 +2136,9 @@ int main (int argc, char *argv[]) {
 			}
 			
 			int ow = GFX_blitHardwareGroup(screen, show_setting);
-			
-			if (show_clear) {
+
+			if (picker.open) Picker_draw(screen);
+			else if (show_clear) {
 				char* message = show_clear==1 ? "Clear Recently Played?\nGames and saves will stay."
 					: "Couldn't clear history.\nPlease check your SD card.";
 				GFX_blitMessage(font.large, message, screen, &(SDL_Rect){
@@ -2191,6 +2354,7 @@ int main (int argc, char *argv[]) {
 	
 	zero_trace("ui.loop_exit");
 	if (version) SDL_FreeSurface(version);
+	Picker_close();
 
 #ifdef FKEYS_PID_PATH
 	unlink(FKEYS_PID_PATH);
