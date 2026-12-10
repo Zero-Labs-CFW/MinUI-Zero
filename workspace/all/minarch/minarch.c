@@ -2287,7 +2287,7 @@ static void ConfigBuffer_append(ConfigBuffer* buffer, const char* format, ...) {
 	va_end(args);
 }
 
-static void Config_write(int override) {
+static int Config_write(int override) {
 	char path[MAX_PATH];
 	char game_path[MAX_PATH];
 	Config_getPath(game_path, CONFIG_WRITE_GAME);
@@ -2319,6 +2319,8 @@ static void Config_write(int override) {
 	}
 	for (int i=0; config.shortcuts[i].name; i++) {
 		ButtonMapping* mapping = &config.shortcuts[i];
+		// a brightness row that yielded is not saved: NONE on file would read back as the player's choice
+		if (i>=SHORTCUT_BRIGHTNESS_DOWN && i<=SHORTCUT_BRIGHTNESS_UP && brightness_yielded[i-SHORTCUT_BRIGHTNESS_DOWN]) continue;
 		int j = mapping->local + 1;
 		if (mapping->mod) j += LOCAL_BUTTON_COUNT;
 		ConfigBuffer_append(&contents, "bind %s = %s\n", mapping->name, button_labels[j]);
@@ -2328,15 +2330,16 @@ static void Config_write(int override) {
 	free(contents.data);
 	if (contents.failed) {
 		LOG_error("Error writing config: %s (%s)\n", path, strerror(errno));
-		return;
+		return -1;
 	}
 
 	// Keep the active game override until its replacement console config is durable.
 	if (!override && config.loaded==CONFIG_GAME && save_remove_file(game_path)) {
 		LOG_error("Error removing game config: %s (%s)\n", game_path, strerror(errno));
-		return;
+		return -1;
 	}
 	config.loaded = override ? CONFIG_GAME : CONFIG_CONSOLE;
+	return 0;
 }
 
 // One `key = value` line for Config_rewriteLines. value NULL: leave this key's lines as they are.
@@ -5492,6 +5495,7 @@ static int OptionShortcuts_unbind(MenuList* list, int i) {
 	ButtonMapping* button = &config.shortcuts[item->id];
 	button->local = -1;
 	button->mod = 0;
+	if (item->id>=SHORTCUT_BRIGHTNESS_DOWN && item->id<=SHORTCUT_BRIGHTNESS_UP) brightness_yielded[item->id-SHORTCUT_BRIGHTNESS_DOWN] = 0;
 	return MENU_CALLBACK_NOP;
 }
 static MenuList OptionShortcuts_menu = {
@@ -5672,13 +5676,21 @@ static char* SaveAll_run(void) {
 	int n = Config_globalLines(lines, keys);
 	char version[16];
 	snprintf(version, sizeof(version), "%d", CFG_VERSION);
-	lines[n] = (CfgLine){ CFG_VERSION_KEY, version }; // only for a cfg this creates: a saved one keeps its own stamp
+	lines[n] = (CfgLine){ CFG_VERSION_KEY, version };
+	// An older saved cfg keeps its own stamp unless the push replaces every key the migration could
+	// drop: then it is stamped current, or the next launch would migrate the pushed value away.
+	int stamp = 1;
+	for (int i=0; cfg_stale_keys[i].key; i++) {
+		int pushed = 0;
+		for (int j=0; j<n; j++) if (lines[j].value && !strcmp(lines[j].key, cfg_stale_keys[i].key)) pushed = 1;
+		if (!pushed) stamp = 0;
+	}
 
 	int files = 0;
 	int failed = 0;
 	if (items[0].value) {
 		files++;
-		Config_write(CONFIG_WRITE_ALL);
+		if (Config_write(CONFIG_WRITE_ALL)) failed++;
 	}
 	for (int i=1; i<count; i++) {
 		if (!items[i].value) continue;
@@ -5686,12 +5698,13 @@ static char* SaveAll_run(void) {
 		snprintf(path, sizeof(path), USERDATA_PATH "/%s", consoles[i].dir);
 		mkdir_p(path); // a console never played has no folder yet
 		snprintf(path, sizeof(path), USERDATA_PATH "/%s/minarch%s.cfg", consoles[i].dir, suffix);
-		if (Config_pushFile(path, lines, exists(path) ? n : n+1, 0)) failed++;
+		if (Config_pushFile(path, lines, (stamp || !exists(path)) ? n+1 : n, 0)) failed++;
 	}
 	free(items);
 	free(consoles);
 
 	if (!files) return "Nothing to save:\nevery console is Off.";
+	if (failed && files==1) return "Could not save.";
 	if (failed) {
 		snprintf(message, sizeof(message), "Could not save %i of %i consoles.\nThe rest were saved.", failed, files);
 		return message;
@@ -5711,8 +5724,7 @@ static int OptionSaveChanges_onConfirm(MenuList* list, int i) {
 			break;
 		}
 		case 1: {
-			Config_write(CONFIG_WRITE_GAME);
-			message = "Saved for game.";
+			message = Config_write(CONFIG_WRITE_GAME) ? "Could not save." : "Saved for game.";
 			break;
 		}
 		default: {
