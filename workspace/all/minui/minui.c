@@ -1249,7 +1249,7 @@ static void readyResume(Entry* entry) {
 // B is under the thumb holding X, so the way out is a Cancel stop between the last slot and the first.
 #define STATE_SLOT_COUNT 8 // minarch's MENU_SLOT_COUNT
 #define RESUME_HOLD_MS 500 // X held this long opens the picker; a tap still resumes on release
-#define PICKER_CANCEL STATE_SLOT_COUNT // picker.slot on the Cancel stop
+#define PICKER_CANCEL STATE_SLOT_COUNT // picker.slot on the Back stop
 #define PICKER_RADIUS 4 // the window and pagination match minarch's in-game Save/Load preview
 #define PICKER_PAGINATION 6
 static struct {
@@ -1265,11 +1265,9 @@ static void Picker_close(void) {
 	picker.preview = NULL;
 	picker.open = 0;
 }
-// the largest preview that fits between the header and footer pills
-static int Picker_maxWidth(SDL_Surface* screen) { return screen->w - SCALE1(PADDING*2 + PICKER_RADIUS*2); }
-static int Picker_maxHeight(SDL_Surface* screen) {
-	return screen->h - SCALE1((PADDING + PILL_SIZE + PADDING)*2 + PICKER_RADIUS*3 + PICKER_PAGINATION);
-}
+// the preview box: half the screen, the same as minarch's in-game Save/Load preview
+static int Picker_maxWidth(SDL_Surface* screen) { return screen->w / 2; }
+static int Picker_maxHeight(SDL_Surface* screen) { return screen->h / 2; }
 static void Picker_loadPreview(SDL_Surface* screen) {
 	if (picker.preview) SDL_FreeSurface(picker.preview);
 	picker.preview = NULL;
@@ -1333,17 +1331,20 @@ static int Picker_open(Entry* entry, SDL_Surface* screen) {
 	Picker_loadPreview(screen);
 	return 1;
 }
-static void Picker_step(int dir, SDL_Surface* screen) { // to the next slot that has a state, wrapping through Cancel
+static void Picker_step(int dir, SDL_Surface* screen) { // to the next slot that has a state, wrapping through Back
 	int slot = picker.slot;
 	do slot = (slot + dir + STATE_SLOT_COUNT+1) % (STATE_SLOT_COUNT+1); while (slot!=PICKER_CANCEL && !picker.has[slot]);
 	picker.slot = slot;
 	Picker_loadPreview(screen);
 }
 static void Picker_draw(SDL_Surface* screen) {
-	int hw = Picker_maxHeight(screen) * 4 / 3; // no preview: a 4:3 box
-	if (hw > Picker_maxWidth(screen)) hw = Picker_maxWidth(screen);
-	int hh = hw * 3 / 4;
-	if (picker.preview) { hw = picker.preview->w; hh = picker.preview->h; }
+	if (picker.slot==PICKER_CANCEL) { // no window: nothing would load
+		GFX_blitMessage(font.large, "Back", screen, &(SDL_Rect){0,0,screen->w,screen->h});
+		GFX_blitButtonGroup((char*[]){ "X", "RELEASE TO GO BACK", NULL }, 0, screen, 1);
+		return;
+	}
+	int hw = Picker_maxWidth(screen);
+	int hh = Picker_maxHeight(screen);
 	int pw = hw + SCALE1(PICKER_RADIUS*2);
 	int ph = hh + SCALE1(PICKER_RADIUS*3 + PICKER_PAGINATION);
 	int ox = (screen->w - pw) / 2;
@@ -1351,19 +1352,17 @@ static void Picker_draw(SDL_Surface* screen) {
 	GFX_blitRect(ASSET_STATE_BG, screen, &(SDL_Rect){ox,oy,pw,ph});
 	ox += SCALE1(PICKER_RADIUS);
 	oy += SCALE1(PICKER_RADIUS);
-	if (picker.preview) SDL_BlitSurface(picker.preview, NULL, screen, &(SDL_Rect){ox,oy});
-	else {
-		SDL_Rect preview_rect = {ox,oy,hw,hh};
-		SDL_FillRect(screen, &preview_rect, 0);
-		GFX_blitMessage(font.large, picker.slot==PICKER_CANCEL ? "Cancel" : "No Preview", screen, &preview_rect);
-	}
+	SDL_Rect preview_rect = {ox,oy,hw,hh};
+	SDL_FillRect(screen, &preview_rect, 0);
+	if (picker.preview) SDL_BlitSurface(picker.preview, NULL, screen, &(SDL_Rect){ox+(hw-picker.preview->w)/2,oy+(hh-picker.preview->h)/2});
+	else GFX_blitMessage(font.large, "No Preview", screen, &preview_rect);
 	ox += (hw - SCALE1(15*STATE_SLOT_COUNT)) / 2;
 	oy += hh + SCALE1(PICKER_RADIUS);
 	for (int i=0; i<STATE_SLOT_COUNT; i++) {
 		if (i==picker.slot) GFX_blitAsset(ASSET_PAGE, NULL, screen, &(SDL_Rect){ox+SCALE1(i*15),oy});
 		else GFX_blitAsset(ASSET_DOT, NULL, screen, &(SDL_Rect){ox+SCALE1(i*15)+4,oy+SCALE1(2)});
 	}
-	GFX_blitButtonGroup((char*[]){ "X", picker.slot==PICKER_CANCEL ? "RELEASE TO CANCEL" : "RELEASE TO LOAD", NULL }, 0, screen, 1);
+	GFX_blitButtonGroup((char*[]){ "X", "RELEASE TO LOAD", NULL }, 0, screen, 1);
 }
 
 static void saveLast(char* path);
@@ -1897,7 +1896,7 @@ int main (int argc, char *argv[]) {
 				Picker_close();
 				dirty = 1;
 			}
-			else if (!PAD_isPressed(BTN_RESUME)) { // released: load the shown slot, or leave on Cancel
+			else if (!PAD_isPressed(BTN_RESUME)) { // released: load the shown slot, or leave on Back
 				int slot = picker.slot;
 				Picker_close();
 				if (slot!=PICKER_CANCEL) {
@@ -1911,7 +1910,7 @@ int main (int argc, char *argv[]) {
 				Picker_step(PAD_justPressed(BTN_LEFT) ? -1 : 1, screen);
 				dirty = 1;
 			}
-			else if (PAD_justPressed(BTN_UP) || PAD_justPressed(BTN_DOWN)) { // straight to Cancel from any slot
+			else if (PAD_justPressed(BTN_UP) || PAD_justPressed(BTN_DOWN)) { // straight to Back from any slot
 				if (picker.slot!=PICKER_CANCEL) {
 					picker.slot = PICKER_CANCEL;
 					Picker_loadPreview(screen);
