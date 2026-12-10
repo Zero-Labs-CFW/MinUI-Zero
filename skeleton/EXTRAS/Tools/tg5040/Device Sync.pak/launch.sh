@@ -1766,7 +1766,11 @@ done)
 		rm -f "$RES_BK" "$RES_PLAN"        # the apply finished, so there is nothing to resume
 		rm -rf "$STAGE"; mkdir -p "$STAGE" # staged copies are applied; free the card
 	fi
-	dbg "done got=$GOT complete=$OKDONE"
+	# complete= is THIS device's own apply journal only. A joiner that sent nothing back applies nothing, so it
+	# read complete=1 while the host had stopped its pull at 69/908 (Brick with the RG35XX H, 2026-12-09);
+	# both= says whether the OTHER side finished too (its Done counts arrived), which is what "synced" means.
+	case "$DONE_TEXT" in "Synced!"*|"") DBOTH=1 ;; *) DBOTH=0 ;; esac
+	dbg "done got=$GOT complete=$OKDONE both=$DBOTH"
 	# remembered for the next run: the partner and time (the entry line) and our role, so a host skips the
 	# opening scan next time and a repeat pairing is up in seconds (Dan, 2026-09-23)
 	# only a sync BOTH sides finished (the Done text starts "Synced!"; a lost or stopped host leaves "Stopped."),
