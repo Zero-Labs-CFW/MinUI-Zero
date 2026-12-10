@@ -535,14 +535,14 @@ hget_x(){ # <secs> <url> <rx counter file>
 	# would never hit SIGPIPE) and its status (so a cut download is not mistaken for a clean end)
 	( wget -q -O - "$2" 2>/dev/null & echo $! > "$W/bx.pid"; wait $!; echo $? > "$W/bx.rc" ) | tar -xf - -C "$STAGE" 2>/dev/null &
 	xpid=$!
-	x0=$(cat "$xf" 2>/dev/null); xl=$x0; xck=0; xstall=0; PART_KB=0
+	x0=$(cat "$xf" 2>/dev/null); xl=$x0; xck=0; xstall=0; PART_KB=0; HX_KB=0   # HX_KB outlives hx_kill: how much arrived
 	while kill -0 "$xpid" 2>/dev/null && [ "$xck" -lt "$xs" ]; do
 		stopped && { hx_kill; return 3; }
 		sleep 1; xck=$((xck+1))
 		xr=$(cat "$xf" 2>/dev/null); case "$xr" in ''|*[!0-9]*) xr=$xl ;; esac
 		# awk: byte counters overflow 32-bit shell math; ~4% of the bytes are TCP/WiFi framing (as the host's bar)
 		xv=$(awk -v a="$x0" -v l="$xl" -v b="$xr" 'BEGIN { k = (b - a) / 1024 * 25 / 26; if (k < 0) k = 0; printf "%d %d", k, (b - l < 16384) }')
-		PART_KB=${xv% *}; xl=$xr
+		PART_KB=${xv% *}; HX_KB=$PART_KB; xl=$xr
 		if [ "${xv#* }" = 1 ]; then xstall=$((xstall+1)); else xstall=0; fi
 		[ -n "${PLABEL:-}" ] && prog "$PLABEL"
 		[ "$xstall" -ge 30 ] && { hx_kill; return 1; }
@@ -903,23 +903,47 @@ pull_plan(){ # <base url> <plan> <status label> : stage every planned file
 		BSTREAM=1; case "$(cat "$RXF" 2>/dev/null)" in ''|*[!0-9]*) BSTREAM=0 ;; esac
 		mkdir -p "$STAGE" 2>/dev/null
 		prog "$3"
-		k=1
+		k=1; ktry=0
 		while :; do
 			bu="$1/_dsync_bundle.tar"; [ "$k" -gt 1 ] && bu="$1/_dsync_bundle.tar.$k"
+			ktry=$((ktry+1)); kpart=0
 			if [ "$BSTREAM" = 1 ]; then
 				hget_x "$bdl" "$bu" "$RXF"; hrc=$?
 				[ "$hrc" = 3 ] && { stop_ui; dbg "pull: stopped by user during bundle $k"; return 2; }
 				if [ "$hrc" = 0 ]; then
 					PULL_BUNDLED=1; dbg "pull: bundle $k streamed into staging, about $PART_KB KB"
 					DONE_KB=$((DONE_KB + PART_KB)); PART_KB=0; prog "$3"
-					k=$((k+1)); [ "$k" -le 64 ] || break; continue
+					k=$((k+1)); ktry=0; [ "$k" -le 64 ] || break; continue
 				fi
-				dbg "pull: bundle $k did not stream cleanly (or there is no chunk $k), fetching it whole"
+				dbg "pull: bundle $k did not stream cleanly (about ${HX_KB:-0} KB arrived, or there is no chunk $k), fetching it whole"
 				BSTREAM=0; PART_KB=0
+				# over 1 MB in means the chunk exists and the link broke (the peer's status polls are a few KB)
+				[ "${HX_KB:-0}" -gt 1024 ] 2>/dev/null && kpart=1
 			fi
 			hget_c "$bdl" "$BT" "$bu"; hrc=$?
 			[ "$hrc" = 3 ] && { rm -f "$BT"; stop_ui; dbg "pull: stopped by user during bundle $k"; return 2; }
-			[ "$hrc" = 0 ] && [ -s "$BT" ] || break
+			if [ "$hrc" != 0 ] || [ ! -s "$BT" ]; then
+				# ONE cut chunk used to send the WHOLE rest of the plan file by file: the H's resumed run broke on
+				# bundle 1 and crawled to 69 of 908 in eleven minutes before the user gave up (2026-12-09). A chunk
+				# that delivered bytes exists, so a cut part-way is the link, not the end of the bundle: wait for
+				# the peer and fetch the same chunk again, up to three tries, then move on to the NEXT chunk (the
+				# file-by-file pass below fetches whatever this one did not deliver). Nothing at all (a 404 past the
+				# last chunk, or a peer that is gone) still ends the bundle stage, as before. A whole re-fetch, never
+				# wget -c: a server that ignored Range would splice two copies into one archive.
+				[ -s "$BT" ] && kpart=1
+				dbg "pull: bundle $k try $ktry failed (wget $hrc, $(file_bytes "$BT") bytes kept of the download)"
+				rm -f "$BT"; PART_KB=0
+				[ "$kpart" = 1 ] || break
+				if [ "$ktry" -ge 3 ]; then
+					dbg "pull: bundle $k given up after $ktry tries, its files come one by one"
+					k=$((k+1)); ktry=0; [ "$k" -le 64 ] || break
+				fi
+				kw=0; while [ "$kw" -lt 60 ] && ! ping -c1 -W2 "$PEER_IP" >/dev/null 2>&1; do
+					stopped && { stop_ui; dbg "pull: stopped by user during bundle $k"; return 2; }
+					sleep 1; kw=$((kw+3)); done
+				stopped && { stop_ui; dbg "pull: stopped by user during bundle $k"; return 2; }
+				prog "$3"; continue
+			fi
 			smsg "$3
 
 $(fmt_kb "$((DONE_KB + PART_KB))") of $(fmt_kb "$TOT_KB"), $DONE_N of $TOT_N
@@ -927,7 +951,7 @@ unpacking"   # the bar stands still while tar runs: say so
 			mkdir -p "$STAGE" 2>/dev/null; tar -xf "$BT" -C "$STAGE" 2>/dev/null
 			PULL_BUNDLED=1; dbg "pull: bundle $k $(file_bytes "$BT") bytes extracted"
 			DONE_KB=$((DONE_KB + $(file_bytes "$BT") / 1024)); PART_KB=0; prog "$3"
-			rm -f "$BT"; k=$((k+1)); [ "$k" -le 64 ] || break
+			rm -f "$BT"; k=$((k+1)); ktry=0; [ "$k" -le 64 ] || break
 		done
 		rm -f "$BT"
 	fi
