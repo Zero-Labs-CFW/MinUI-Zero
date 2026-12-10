@@ -1911,6 +1911,13 @@ int main (int argc, char *argv[]) {
 				Picker_step(PAD_justPressed(BTN_LEFT) ? -1 : 1, screen);
 				dirty = 1;
 			}
+			else if (PAD_justPressed(BTN_UP) || PAD_justPressed(BTN_DOWN)) { // straight to Cancel from any slot
+				if (picker.slot!=PICKER_CANCEL) {
+					picker.slot = PICKER_CANCEL;
+					Picker_loadPreview(screen);
+					dirty = 1;
+				}
+			}
 		}
 		else if (show_version) {
 			if (PAD_justPressed(BTN_B) || PAD_tappedMenu(now)) {
