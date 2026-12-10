@@ -1553,7 +1553,9 @@ static struct Config {
 // "bind Brightness Down/Up" line, so the default applies and Shortcuts_resolveBrightness clears it
 // if the key is taken. A cfg saved after carries an explicit line (the default, NONE, or the
 // player's choice), and that line is the player's state like any other binding.
+static int brightness_yielded[2]; // Down, Up: cleared by a conflict on this console, not by the player
 static void Shortcuts_reset(void) {
+	brightness_yielded[0] = brightness_yielded[1] = 0;
 	for (int i=0; config.shortcuts[i].name; i++) {
 		ButtonMapping* mapping = &config.shortcuts[i];
 		mapping->local = BTN_ID_NONE;
@@ -1581,6 +1583,7 @@ static void Shortcuts_resolveBrightness(void) {
 			if (other->ignore) continue; // an input this core does not have is not a binding in use
 			taken = other->local==mapping->local && other->mod==mapping->mod;
 		}
+		brightness_yielded[i-SHORTCUT_BRIGHTNESS_DOWN] = taken;
 		if (!taken) continue;
 		LOG_info("shortcut %s yields its button to another binding\n", mapping->name);
 		mapping->local = BTN_ID_NONE;
@@ -2468,7 +2471,9 @@ static int Config_globalLines(CfgLine* lines, char keys[SHORTCUT_COUNT][64]) {
 		int j = mapping->local + 1;
 		if (mapping->mod) j += LOCAL_BUTTON_COUNT;
 		snprintf(keys[i], 64, "bind %s", mapping->name);
-		lines[n++] = (CfgLine){ keys[i], button_labels[j] };
+		// a brightness row that only yielded to this console's bindings is not the player's choice either
+		int yielded = i>=SHORTCUT_BRIGHTNESS_DOWN && i<=SHORTCUT_BRIGHTNESS_UP && brightness_yielded[i-SHORTCUT_BRIGHTNESS_DOWN];
+		lines[n++] = (CfgLine){ keys[i], yielded ? NULL : button_labels[j] };
 	}
 	return n;
 }
@@ -5728,13 +5733,13 @@ static int OptionSaveChanges_onConfirm(MenuList* list, int i) {
 			break;
 		}
 		case 1: {
-			Config_write(CONFIG_WRITE_GAME);
-			message = "Saved for game.";
+			message = SaveAll_run();
+			if (!message) return MENU_CALLBACK_NOP; // backed out of the checklist: nothing written
 			break;
 		}
 		case 2: {
-			message = SaveAll_run();
-			if (!message) return MENU_CALLBACK_NOP; // backed out of the checklist: nothing written
+			Config_write(CONFIG_WRITE_GAME);
+			message = "Saved for game.";
 			break;
 		}
 		case 3: {
@@ -5751,7 +5756,10 @@ static int OptionSaveChanges_onConfirm(MenuList* list, int i) {
 				LOG_error("Error removing config: %s (%s)\n", path, strerror(errno));
 				message = "Could not restore for all consoles.";
 			}
-			else message = "Restored defaults\nfor all consoles.";
+			else {
+				if (config.loaded==CONFIG_NONE) Config_restore(); // nothing saved here: this session was showing the file just removed
+				message = "Restored defaults\nfor all consoles.";
+			}
 			break;
 		}
 	}
@@ -5764,8 +5772,8 @@ static MenuList OptionSaveChanges_menu = {
 	.on_confirm = OptionSaveChanges_onConfirm,
 	.items = (MenuItem[]){
 		{"Save for console"},
-		{"Save for game"},
 		{"Save for all consoles"},
+		{"Save for game"},
 		{"Restore defaults"},
 		{"Restore for all consoles"},
 		{NULL},
