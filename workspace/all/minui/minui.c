@@ -1356,11 +1356,16 @@ static void Picker_draw(SDL_Surface* screen) {
 	SDL_FillRect(screen, &preview_rect, 0);
 	if (picker.preview) SDL_BlitSurface(picker.preview, NULL, screen, &(SDL_Rect){ox+(hw-picker.preview->w)/2,oy+(hh-picker.preview->h)/2});
 	else GFX_blitMessage(font.large, "No Preview", screen, &preview_rect);
-	ox += (hw - SCALE1(15*STATE_SLOT_COUNT)) / 2;
+	// one dot per saved state: left and right only stop on those, so an empty slot gets no dot
+	int saved = 0;
+	for (int i=0; i<STATE_SLOT_COUNT; i++) saved += picker.has[i];
+	ox += (hw - SCALE1(15*saved)) / 2;
 	oy += hh + SCALE1(PICKER_RADIUS);
-	for (int i=0; i<STATE_SLOT_COUNT; i++) {
-		if (i==picker.slot) GFX_blitAsset(ASSET_PAGE, NULL, screen, &(SDL_Rect){ox+SCALE1(i*15),oy});
-		else GFX_blitAsset(ASSET_DOT, NULL, screen, &(SDL_Rect){ox+SCALE1(i*15)+4,oy+SCALE1(2)});
+	for (int i=0, n=0; i<STATE_SLOT_COUNT; i++) {
+		if (!picker.has[i]) continue;
+		if (i==picker.slot) GFX_blitAsset(ASSET_PAGE, NULL, screen, &(SDL_Rect){ox+SCALE1(n*15),oy});
+		else GFX_blitAsset(ASSET_DOT, NULL, screen, &(SDL_Rect){ox+SCALE1(n*15)+4,oy+SCALE1(2)});
+		n++;
 	}
 	GFX_blitButtonGroup((char*[]){ "X", "RELEASE TO LOAD", NULL }, 0, screen, 1);
 }
