@@ -1245,14 +1245,16 @@ static void readyResume(Entry* entry) {
 // same files minarch's Save/Load menu writes: the state is <tag>-<core>/<rom>.st<N> under
 // SHARED_USERDATA_PATH (hidden while a <state>.txn marker says a multi-disc save is incomplete) and its
 // preview is .minui/<EMU>/<rom>.<N>.bmp, a raw core frame. Only the shown slot's preview is resident,
-// and only while the picker is open.
+// and only while the picker is open. One gesture: keep X held, left/right to choose, release to load.
+// B is under the thumb holding X, so the way out is a Cancel stop between the last slot and the first.
 #define STATE_SLOT_COUNT 8 // minarch's MENU_SLOT_COUNT
 #define RESUME_HOLD_MS 500 // X held this long opens the picker; a tap still resumes on release
+#define PICKER_CANCEL STATE_SLOT_COUNT // picker.slot on the Cancel stop
 #define PICKER_RADIUS 4 // the window and pagination match minarch's in-game Save/Load preview
 #define PICKER_PAGINATION 6
 static struct {
 	int open;
-	int slot; // the slot shown
+	int slot; // the slot shown, or PICKER_CANCEL
 	int has[STATE_SLOT_COUNT];
 	char base[MAX_PATH]; // .minui/<EMU>/<rom>, slot_path without ".txt"
 	SDL_Surface* preview; // the shown slot's preview, scaled to fit the window, or NULL
@@ -1271,6 +1273,7 @@ static int Picker_maxHeight(SDL_Surface* screen) {
 static void Picker_loadPreview(SDL_Surface* screen) {
 	if (picker.preview) SDL_FreeSurface(picker.preview);
 	picker.preview = NULL;
+	if (picker.slot==PICKER_CANCEL) return;
 
 	char bmp_path[MAX_PATH];
 	if (snprintf(bmp_path, sizeof(bmp_path), "%s.%d.bmp", picker.base, picker.slot) >= (int)sizeof(bmp_path)) return;
@@ -1330,10 +1333,9 @@ static int Picker_open(Entry* entry, SDL_Surface* screen) {
 	Picker_loadPreview(screen);
 	return 1;
 }
-static void Picker_step(int dir, SDL_Surface* screen) { // to the next slot that has a state, wrapping
+static void Picker_step(int dir, SDL_Surface* screen) { // to the next slot that has a state, wrapping through Cancel
 	int slot = picker.slot;
-	do slot = (slot + dir + STATE_SLOT_COUNT) % STATE_SLOT_COUNT; while (!picker.has[slot]);
-	if (slot==picker.slot) return;
+	do slot = (slot + dir + STATE_SLOT_COUNT+1) % (STATE_SLOT_COUNT+1); while (slot!=PICKER_CANCEL && !picker.has[slot]);
 	picker.slot = slot;
 	Picker_loadPreview(screen);
 }
@@ -1353,7 +1355,7 @@ static void Picker_draw(SDL_Surface* screen) {
 	else {
 		SDL_Rect preview_rect = {ox,oy,hw,hh};
 		SDL_FillRect(screen, &preview_rect, 0);
-		GFX_blitMessage(font.large, "No Preview", screen, &preview_rect);
+		GFX_blitMessage(font.large, picker.slot==PICKER_CANCEL ? "Cancel" : "No Preview", screen, &preview_rect);
 	}
 	ox += (hw - SCALE1(15*STATE_SLOT_COUNT)) / 2;
 	oy += hh + SCALE1(PICKER_RADIUS);
@@ -1361,8 +1363,7 @@ static void Picker_draw(SDL_Surface* screen) {
 		if (i==picker.slot) GFX_blitAsset(ASSET_PAGE, NULL, screen, &(SDL_Rect){ox+SCALE1(i*15),oy});
 		else GFX_blitAsset(ASSET_DOT, NULL, screen, &(SDL_Rect){ox+SCALE1(i*15)+4,oy+SCALE1(2)});
 	}
-	GFX_blitButtonGroup((char*[]){ "B","CANCEL", NULL }, 0, screen, 0);
-	GFX_blitButtonGroup((char*[]){ "A","LOAD", NULL }, 0, screen, 1);
+	GFX_blitButtonGroup((char*[]){ "X", picker.slot==PICKER_CANCEL ? "RELEASE TO CANCEL" : "RELEASE TO LOAD", NULL }, 0, screen, 1);
 }
 
 static void saveLast(char* path);
@@ -1896,11 +1897,14 @@ int main (int argc, char *argv[]) {
 				Picker_close();
 				dirty = 1;
 			}
-			else if (PAD_justPressed(BTN_A)) {
-				resume_slot = picker.slot;
-				should_resume = 1;
+			else if (!PAD_isPressed(BTN_RESUME)) { // released: load the shown slot, or leave on Cancel
+				int slot = picker.slot;
 				Picker_close();
-				Entry_open(top->entries->items[top->selected]);
+				if (slot!=PICKER_CANCEL) {
+					resume_slot = slot;
+					should_resume = 1;
+					Entry_open(top->entries->items[top->selected]);
+				}
 				dirty = 1;
 			}
 			else if (PAD_justPressed(BTN_LEFT) || PAD_justPressed(BTN_RIGHT)) {
