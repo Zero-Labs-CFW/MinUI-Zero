@@ -1,7 +1,7 @@
-// Save for all consoles tests. See run-save-all-tests.sh: the code under test is extracted from
+// Save for console tests. See run-save-all-tests.sh: the code under test is extracted from
 // minarch.c, never copied.
 //
-// What this protects: Save for all consoles rewrites saved console cfgs the player made for other
+// What this protects: Save for console can rewrite saved cfgs of other consoles the player made for other
 // reasons. Only the global-owned lines may change; a Controls binding, an Emulator option or the
 // version stamp that comes out different is a setting lost on a console the player never opened.
 // A locked value (NULL) must not spread, and one key must never end up on two shortcuts.
@@ -48,7 +48,7 @@ static int count_of(const char* hay, const char* needle) {
 }
 
 int main(void) {
-	printf("save for all consoles:\n");
+	printf("save for console:\n");
 
 	// A console cfg as Config_write dumps it, trimmed.
 	const char* console =
@@ -128,35 +128,6 @@ int main(void) {
 	ck(r && count_of(r, "= Y\n") == 1, "rewrite: the key moved to Save State is on one row only");
 	ck(value_is(r, "bind Hold FF", "NONE"), "rewrite: the old holder of the key is cleared");
 	free(r);
-
-	// ---- shortcut key collision after the defaults layer (Shortcuts_dedupe) ----
-	ButtonMapping sc[] = {
-		{ "Save State", -1, 5, 0, 0, 0 },   // from the pak default, on key 5
-		{ "Load State", -1, 6, 0, 0, 0 },   // pak default, key 6
-		{ "Hold FF",    -1, 5, 0, 0, 0 },   // the defaults file put this on key 5
-		{ "Toggle FF",  -1, 6, 1, 0, 0 },   // defaults file, key 6 WITH menu: a different binding
-		{ "Toggle HUD", -1, 7, 0, 0, 0 },   // defaults file, key 7
-		{ "Cycle Scaling", -1, 7, 0, 0, 0 },// defaults file also on key 7 (hand edit): first keeps it
-		{ "Reset Game", -1, BTN_ID_NONE, 0, 0, 0 }, // defaults file NONE: takes nothing
-		{ "Save & Quit", -1, BTN_ID_NONE, 0, 0, 0 },// pak NONE
-		{ NULL },
-	};
-	unsigned set = (1u<<2) | (1u<<3) | (1u<<4) | (1u<<5) | (1u<<6);
-	Shortcuts_dedupe(sc, set);
-	ck(sc[2].local == 5, "dedupe: the defaults file's row keeps its key");
-	ck(sc[0].local == BTN_ID_NONE && sc[0].mod == 0, "dedupe: the pak row on the same key clears");
-	ck(sc[1].local == 6, "dedupe: same button with MENU is a different key, both stay");
-	ck(sc[3].local == 6 && sc[3].mod == 1, "dedupe: the MENU binding stays");
-	ck(sc[4].local == 7, "dedupe: two defaults-file rows on one key: the first keeps it");
-	ck(sc[5].local == BTN_ID_NONE, "dedupe: ... and the later one clears");
-	ck(sc[7].local == BTN_ID_NONE, "dedupe: NONE rows are never a collision");
-	int unique = 1;
-	for (int i=0; sc[i].name; i++) for (int j=i+1; sc[j].name; j++)
-		if (sc[i].local != BTN_ID_NONE && sc[i].local == sc[j].local && sc[i].mod == sc[j].mod) unique = 0;
-	ck(unique, "dedupe: no key on two shortcuts afterward");
-	ButtonMapping clean[] = { { "Save State", -1, 1, 0, 0, 0 }, { "Load State", -1, 2, 0, 0, 0 }, { NULL } };
-	Shortcuts_dedupe(clean, 0);
-	ck(clean[0].local == 1 && clean[1].local == 2, "dedupe: nothing set by the layer, nothing changes");
 
 	// ---- empty file: everything added, no stray leading newline ----
 	r = rewrite("", push, 2);
@@ -245,6 +216,6 @@ int main(void) {
 	r = rewrite("a = b\n", many, 65);
 	ck(r == NULL, "more than 64 lines: fails, no partial output");
 
-	printf("\n=== save for all consoles: %s ===\n", failures ? "FAILURES" : "ALL PASS");
+	printf("\n=== save for console: %s ===\n", failures ? "FAILURES" : "ALL PASS");
 	return failures ? 1 : 0;
 }

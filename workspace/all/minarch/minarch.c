@@ -1411,7 +1411,6 @@ static struct Config {
 	char* system_cfg; // system.cfg based on system limitations
 	char* default_cfg; // pak.cfg based on platform limitations
 	char* user_cfg; // minarch.cfg or game.cfg based on user preference
-	char* global_cfg; // minarch-global.cfg, Save Changes > Save for all consoles (Config_getGlobalPath)
 	char* device_tag;
 	OptionList frontend;
 	OptionList core;
@@ -1851,18 +1850,8 @@ static void Config_getPath(char* filename, int override) {
 	else sprintf(filename, "%s/minarch%s.cfg", core.config_dir, device_tag);
 	LOG_info("Config_getPath %s\n", filename);
 }
-// Save for all consoles: the defaults file, a layer between the shipped chain and the saved cfgs:
-//   system.cfg -> pak default.cfg -> defaults file -> console OR game cfg
-// It holds the global-owned settings only (Config_isGlobalOption and every shortcut). Saved cfgs
-// stay full dumps, so a console with its own cfg does not follow it: Save for all consoles also
-// rewrites those lines in the consoles the player picks (Config_pushFile). One file per platform
-// (USERDATA_PATH) and model, with the console cfg's suffix rule, since the buttons differ by model.
-static void Config_getGlobalPath(char* filename) {
-	if (config.device_tag) sprintf(filename, USERDATA_PATH "/minarch-global-%s.cfg", config.device_tag);
-	else sprintf(filename, USERDATA_PATH "/minarch-global.cfg");
-}
-// The Frontend options that are global-owned. The rest of Frontend, Controls and Emulator options
-// stay per console.
+// The Frontend options Save for console can copy to other consoles (with every shortcut). The rest
+// of Frontend, Controls and Emulator options stay per console.
 static int Config_isGlobalOption(int i) {
 	switch (i) {
 		case FE_OPT_SCALING: case FE_OPT_EFFECT: case FE_OPT_SHARPNESS:
@@ -2033,9 +2022,7 @@ static int Config_shouldDropStale(int stale_i, int user_version) {
 
 // user_version: the CFG_VERSION stamped in this saved cfg (0 = unstamped/pre-migration). Ignored
 // unless is_user, since shipped files are always current by definition.
-// global: the defaults file (Config_getGlobalPath), read like a save but for the global-owned
-// Frontend options only. Anything else in it is ignored.
-static void Config_readOptionsString(char* cfg, int is_user, int user_version, int global) {
+static void Config_readOptionsString(char* cfg, int is_user, int user_version) {
 	if (!cfg) return;
 	if (!is_user) user_version = CFG_VERSION; // shipped files are current by definition
 
@@ -2044,7 +2031,6 @@ static void Config_readOptionsString(char* cfg, int is_user, int user_version, i
 	char value[256];
 	for (int i=0; config.frontend.options[i].key; i++) {
 		Option* option = &config.frontend.options[i];
-		if (global && !Config_isGlobalOption(i)) continue;
 		int was_locked = option->lock;
 		if (!Config_getValue(cfg, option->key, value, &option->lock)) continue;
 		int stale_i = Config_staleIndex(option->key);
@@ -2070,7 +2056,6 @@ static void Config_readOptionsString(char* cfg, int is_user, int user_version, i
 		OptionList_setOptionValue(&config.frontend, option->key, value);
 		Config_syncFrontend(option->key, option->value);
 	}
-	if (global) return;
 	
 	if (has_custom_controllers && Config_getValue(cfg,"minarch_gamepad_type",value,NULL)) {
 		gamepad_type = strtol(value, NULL, 0);
@@ -2100,18 +2085,15 @@ static void Config_readOptionsString(char* cfg, int is_user, int user_version, i
 		OptionList_setOptionValue(&config.core, option->key, value);
 	}
 }
-// global: the defaults file, whose shortcut rows are read and anything else ignored. Returns the
-// shortcuts this cfg set, as a bitmask by index.
-static unsigned Config_readControlsString(char* cfg, int global) {
-	if (!cfg) return 0;
+static void Config_readControlsString(char* cfg) {
+	if (!cfg) return;
 
 	LOG_info("Config_readControlsString\n");
 	
 	char key[256];
 	char value[256];
 	char* tmp;
-	unsigned set = 0;
-	for (int i=0; config.controls[i].name && !global; i++) {
+	for (int i=0; config.controls[i].name; i++) {
 		ButtonMapping* mapping = &config.controls[i];
 		sprintf(key, "bind %s", mapping->name);
 		sprintf(value, "NONE");
@@ -2162,24 +2144,6 @@ static unsigned Config_readControlsString(char* cfg, int global) {
 
 		mapping->local = id;
 		mapping->mod = mod;
-		set |= 1u << i;
-	}
-	return set;
-}
-// One key, one shortcut, after a layer that set only some rows (set, by index): a row the layer set
-// keeps its key and a row left from the layer below on the same key clears. Between two rows the
-// layer set, the first keeps it. The brightness rows yield to game controls later
-// (Shortcuts_resolveBrightness).
-static void Shortcuts_dedupe(ButtonMapping* shortcuts, unsigned set) {
-	for (int i=0; shortcuts[i].name; i++) {
-		ButtonMapping* mapping = &shortcuts[i];
-		if (!(set & (1u << i)) || mapping->local==BTN_ID_NONE) continue;
-		for (int j=0; shortcuts[j].name; j++) {
-			ButtonMapping* other = &shortcuts[j];
-			if (j==i || other->local!=mapping->local || other->mod!=mapping->mod) continue;
-			other->local = BTN_ID_NONE; // (an earlier row of this layer on the key already cleared this one)
-			other->mod = 0;
-		}
 	}
 }
 static void Config_load(void) {
@@ -2234,10 +2198,6 @@ static void Config_load(void) {
 	// LOG_info("config.default_cfg: %s\n", config.default_cfg);
 	
 	char path[MAX_PATH];
-	Config_getGlobalPath(path);
-	config.global_cfg = exists(path) ? allocFile(path) : NULL;
-	if (config.global_cfg) LOG_info("using defaults file: %s\n", path);
-
 	config.loaded = CONFIG_NONE;
 	int override = 0;
 	Config_getPath(path, CONFIG_WRITE_GAME);
@@ -2255,8 +2215,7 @@ static void Config_free(void) {
 	if (config.system_cfg) free(config.system_cfg);
 	if (config.default_cfg) free(config.default_cfg);
 	if (config.user_cfg) free(config.user_cfg);
-	if (config.global_cfg) free(config.global_cfg);
-	config.system_cfg = config.default_cfg = config.user_cfg = config.global_cfg = NULL; // freed pointers must not look usable
+	config.system_cfg = config.default_cfg = config.user_cfg = NULL; // freed pointers must not look usable
 }
 // An unstamped saved cfg is pre-migration, which is the whole point of the check: treat a
 // missing key as version 0 rather than assuming current.
@@ -2269,18 +2228,15 @@ static void Config_readOptions(void) {
 	// Per-launch: the shipped chain is re-read every time, so its opinions must be too.
 	memset(cfg_stale_shipped, 0, sizeof(cfg_stale_shipped));
 
-	Config_readOptionsString(config.system_cfg, 0, CFG_VERSION, 0);
-	Config_readOptionsString(config.default_cfg, 0, CFG_VERSION, 0);
-	// the defaults file is read like a save: a pak lock holds against it and it migrates
-	Config_readOptionsString(config.global_cfg, 1, Config_savedVersion(config.global_cfg), 1);
-	Config_readOptionsString(config.user_cfg, 1, Config_savedVersion(config.user_cfg), 0); // saved: no lock override, migrated
+	Config_readOptionsString(config.system_cfg, 0, CFG_VERSION);
+	Config_readOptionsString(config.default_cfg, 0, CFG_VERSION);
+	Config_readOptionsString(config.user_cfg, 1, Config_savedVersion(config.user_cfg)); // saved: no lock override, migrated
 
 	// screen_scaling = SCALE_NATIVE; // TODO: tmp
 }
 static void Config_readControls(void) {
-	Config_readControlsString(config.default_cfg, 0);
-	Shortcuts_dedupe(config.shortcuts, Config_readControlsString(config.global_cfg, 1));
-	Config_readControlsString(config.user_cfg, 0);
+	Config_readControlsString(config.default_cfg);
+	Config_readControlsString(config.user_cfg);
 }
 
 typedef struct ConfigBuffer {
@@ -5583,9 +5539,9 @@ static int OptionShortcuts_openMenu(MenuList* list, int i) {
 	return MENU_CALLBACK_NOP;
 }
 
-// Save for all consoles: a checklist of the consoles with a saved console cfg for this model, every
-// row On. A writes the defaults file, then the global-owned lines of each console left On (and of
-// the game cfg in effect, so this game does not come back with the old values). B writes nothing.
+// Save for console: when other consoles have been played, a checklist with this console first and
+// On, the others Off. A saves this console as always (when On) and copies the shortcuts and the
+// global-owned Frontend options into each other console set On. B writes nothing.
 #define SAVE_ALL_MAX 128
 #define SAVE_ALL_NAME 24 // fits beside On/Off on a 640x480 screen
 typedef struct SaveAllConsole {
@@ -5599,7 +5555,7 @@ static int SaveAll_onConfirm(MenuList* list, int i) {
 }
 static MenuList SaveAll_menu = {
 	.type = MENU_VAR,
-	.desc = "Set Off to leave a console as it is.\nA saves, B cancels.",
+	.desc = "Other consoles set On get the\nshortcuts and screen settings.",
 	.on_confirm = SaveAll_onConfirm,
 	.items = NULL,
 };
@@ -5607,8 +5563,9 @@ static int SaveAll_compare(const void* a, const void* b) {
 	return strcasecmp(((SaveAllConsole*)a)->name, ((SaveAllConsole*)b)->name);
 }
 // As the launcher names the console: the Roms folder whose tag the config dir starts with, eg.
-// GB-gambatte -> "Game Boy (GB)" -> Game Boy. No such folder: the config dir itself.
-static void SaveAll_name(SaveAllConsole* console) {
+// GB-gambatte -> "Game Boy (GB)" -> Game Boy. No such folder: the config dir itself, and returns 0.
+static int SaveAll_name(SaveAllConsole* console) {
+	int found = 0;
 	char tag[256];
 	snprintf(tag, sizeof(tag), "%s", console->dir);
 	char* dash = strchr(tag, '-');
@@ -5627,6 +5584,7 @@ static void SaveAll_name(SaveAllConsole* console) {
 		char* trimmed = display;
 		trimSortingMeta(&trimmed);
 		snprintf(name, sizeof(name), "%s", trimmed);
+		found = 1;
 		break;
 	}
 	if (roms) closedir(roms);
@@ -5636,6 +5594,7 @@ static void SaveAll_name(SaveAllConsole* console) {
 		strcpy(name + cut, "...");
 	}
 	snprintf(console->name, sizeof(console->name), "%s", name);
+	return found;
 }
 // Returns the message to show, or NULL when the player backed out.
 static char* SaveAll_run(void) {
@@ -5643,18 +5602,23 @@ static char* SaveAll_run(void) {
 	char suffix[64] = {0};
 	if (config.device_tag) snprintf(suffix, sizeof(suffix), "-%s", config.device_tag);
 	char path[MAX_PATH];
+	char* self = strrchr(core.config_dir, '/');
+	self = self ? self+1 : core.config_dir;
 
+	// row 0 is this console, the rest every other console that has a saved cfg or has been played
 	SaveAllConsole* consoles = calloc(SAVE_ALL_MAX, sizeof(SaveAllConsole));
-	if (!consoles) return "Could not save for all consoles.";
-	int count = 0;
+	if (!consoles) return "Could not save.";
+	snprintf(consoles[0].dir, sizeof(consoles[0].dir), "%s", self);
+	SaveAll_name(&consoles[0]);
+	int count = 1;
 	DIR* userdata = opendir(USERDATA_PATH);
 	struct dirent* entry;
 	while (userdata && count<SAVE_ALL_MAX && (entry = readdir(userdata))) {
-		if (entry->d_name[0]=='.') continue;
+		if (entry->d_name[0]=='.' || !strchr(entry->d_name, '-') || exactMatch(entry->d_name, self)) continue;
 		int n = snprintf(path, sizeof(path), USERDATA_PATH "/%s/minarch%s.cfg", entry->d_name, suffix);
-		if (n<0 || n>=(int)sizeof(path) || !exists(path)) continue;
+		if (n<0 || n>=(int)sizeof(path)) continue;
 		snprintf(consoles[count].dir, sizeof(consoles[count].dir), "%s", entry->d_name);
-		SaveAll_name(&consoles[count++]);
+		if (SaveAll_name(&consoles[count]) || exists(path)) count++;
 	}
 	if (userdata) closedir(userdata);
 	// two cores for one console: tell them apart by core
@@ -5667,19 +5631,19 @@ static char* SaveAll_run(void) {
 		size_t len = strlen(consoles[i].name);
 		if (shared[i] && core_name) snprintf(consoles[i].name + len, sizeof(consoles[i].name) - len, " (%s)", core_name+1);
 	}
-	qsort(consoles, count, sizeof(SaveAllConsole), SaveAll_compare);
+	qsort(consoles+1, count-1, sizeof(SaveAllConsole), SaveAll_compare);
 
 	MenuItem* items = calloc(count+1, sizeof(MenuItem));
 	if (!items) {
 		free(consoles);
-		return "Could not save for all consoles.";
+		return "Could not save.";
 	}
 	for (int i=0; i<count; i++) {
 		items[i].name = consoles[i].name;
 		items[i].values = onoff_labels;
-		items[i].value = 1;
+		items[i].value = i==0;
 	}
-	if (count) { // none saved: only the defaults file to write
+	if (count>1) { // no other console yet: nothing to pick, save right away
 		SaveAll_confirmed = 0;
 		SaveAll_menu.items = items;
 		SaveAll_menu.max_width = 0; // the names differ from last time
@@ -5697,29 +5661,30 @@ static char* SaveAll_run(void) {
 	int n = Config_globalLines(lines, keys);
 	char version[16];
 	snprintf(version, sizeof(version), "%d", CFG_VERSION);
-	lines[n] = (CfgLine){ CFG_VERSION_KEY, version }; // the defaults file only: a console cfg keeps its own stamp
+	lines[n] = (CfgLine){ CFG_VERSION_KEY, version }; // only for a cfg this creates: a saved one keeps its own stamp
 
-	int files = 1;
+	int files = 0;
 	int failed = 0;
-	Config_getGlobalPath(path);
-	if (Config_pushFile(path, lines, n+1, 0)) failed++;
-	for (int i=0; i<count; i++) {
+	if (items[0].value) {
+		files++;
+		Config_write(CONFIG_WRITE_ALL);
+	}
+	for (int i=1; i<count; i++) {
 		if (!items[i].value) continue;
 		files++;
 		snprintf(path, sizeof(path), USERDATA_PATH "/%s/minarch%s.cfg", consoles[i].dir, suffix);
-		if (Config_pushFile(path, lines, n, 1)) failed++;
-	}
-	if (config.loaded==CONFIG_GAME) {
-		files++;
-		Config_getPath(path, CONFIG_WRITE_GAME);
-		if (Config_pushFile(path, lines, n, 1)) failed++;
+		if (Config_pushFile(path, lines, exists(path) ? n : n+1, 0)) failed++;
 	}
 	free(items);
 	free(consoles);
 
-	if (!failed) return "Saved for all consoles.";
-	if (failed==files) return "Could not save for all consoles.";
-	snprintf(message, sizeof(message), "Could not save %i of %i files.\nThe rest were saved.", failed, files);
+	if (!files) return "Nothing to save:\nevery console is Off.";
+	if (failed) {
+		snprintf(message, sizeof(message), "Could not save %i of %i consoles.\nThe rest were saved.", failed, files);
+		return message;
+	}
+	if (files==1) return "Saved for console.";
+	snprintf(message, sizeof(message), "Saved for %i consoles.", files);
 	return message;
 }
 
@@ -5728,38 +5693,19 @@ static int OptionSaveChanges_onConfirm(MenuList* list, int i) {
 	char* message;
 	switch (i) {
 		case 0: {
-			Config_write(CONFIG_WRITE_ALL);
-			message = "Saved for console.";
-			break;
-		}
-		case 1: {
 			message = SaveAll_run();
 			if (!message) return MENU_CALLBACK_NOP; // backed out of the checklist: nothing written
 			break;
 		}
-		case 2: {
+		case 1: {
 			Config_write(CONFIG_WRITE_GAME);
 			message = "Saved for game.";
 			break;
 		}
-		case 3: {
+		default: {
 			Config_restore();
 			if (config.loaded) message = "Restored console defaults.";
 			else message = "Restored defaults.";
-			break;
-		}
-		default: {
-			// the defaults file only; saved console and game cfgs keep what they hold
-			char path[MAX_PATH];
-			Config_getGlobalPath(path);
-			if (save_remove_file(path)) {
-				LOG_error("Error removing config: %s (%s)\n", path, strerror(errno));
-				message = "Could not restore for all consoles.";
-			}
-			else {
-				if (config.loaded==CONFIG_NONE) Config_restore(); // nothing saved here: this session was showing the file just removed
-				message = "Restored defaults\nfor all consoles.";
-			}
 			break;
 		}
 	}
@@ -5772,10 +5718,8 @@ static MenuList OptionSaveChanges_menu = {
 	.on_confirm = OptionSaveChanges_onConfirm,
 	.items = (MenuItem[]){
 		{"Save for console"},
-		{"Save for all consoles"},
 		{"Save for game"},
 		{"Restore defaults"},
-		{"Restore for all consoles"},
 		{NULL},
 	}
 };
