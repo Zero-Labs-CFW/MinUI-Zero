@@ -96,8 +96,23 @@ file_hash()  {
 	elif command -v md5    >/dev/null 2>&1; then md5 -q "$1" 2>/dev/null
 	else echo "nohash-$(file_size "$1")"; fi
 }
-fmt_ts()   { date -r "$1" +%Y%m%d%H%M.%S 2>/dev/null || date -d @"$1" +%Y%m%d%H%M.%S 2>/dev/null; }
-set_mtime(){ [ "${2:-0}" -gt 0 ] 2>/dev/null || return 0; ts=$(fmt_ts "$2"); [ -n "$ts" ] && touch -t "$ts" "$1" 2>/dev/null; }  # 0 = unknown: leave the file's own time
+# epoch -> touch -t stamp. busybox (every device) reads `date -r` as "the mtime of FILE", so the old -r-first
+# order spent one failed date fork on every applied, backed-up and restored file before -d @ worked (863
+# files = 863 wasted forks). The first stamp of a run learns which form this date takes (DTF) and every later
+# one goes straight to it, with the other form kept as the fallback. Learned in set_mtime, never fmt_ts:
+# fmt_ts runs inside $(...), and a subshell cannot keep what it learned. Nothing is probed up front, so an
+# engine call that stamps nothing (manifest, resume-check, ...) costs no extra fork.
+DTF=""
+fmt_ts()   { case "$DTF" in
+	d) date -d @"$1" +%Y%m%d%H%M.%S 2>/dev/null || date -r "$1" +%Y%m%d%H%M.%S 2>/dev/null ;;
+	*) date -r "$1" +%Y%m%d%H%M.%S 2>/dev/null || date -d @"$1" +%Y%m%d%H%M.%S 2>/dev/null ;;
+	esac; }
+set_mtime(){ [ "${2:-0}" -gt 0 ] 2>/dev/null || return 0   # 0 = unknown: leave the file's own time
+	if [ -n "$DTF" ]; then ts=$(fmt_ts "$2")
+	elif ts=$(date -d @"$2" +%Y%m%d%H%M.%S 2>/dev/null) && [ -n "$ts" ]; then DTF=d
+	elif ts=$(date -r "$2" +%Y%m%d%H%M.%S 2>/dev/null) && [ -n "$ts" ]; then DTF=r
+	else ts=""; fi
+	[ -n "$ts" ] && touch -t "$ts" "$1" 2>/dev/null; }
 tmpf()     { mktemp "${TMPDIR:-/tmp}/dsync.XXXXXX"; }
 
 # ---- verified backup + scratch hygiene (the never-lose-a-save primitives) ----
