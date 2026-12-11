@@ -1372,12 +1372,28 @@ static void Picker_scan(Entry* entry) { // find the game's states; picker.slot i
 	if (slot<0 || slot>=STATE_SLOT_COUNT || !picker.has[slot]) slot = Picker_neighbor(-1, 1);
 	picker.slot = slot;
 }
+static void Picker_blankSize(SDL_Surface* screen, int* w, int* h) { // a state without a preview takes the shape of the others
+	for (int i=0; i<STATE_SLOT_COUNT; i++) {
+		if (!picker.previews[i]) continue;
+		*w = picker.previews[i]->w;
+		*h = picker.previews[i]->h;
+		return;
+	}
+	*w = screen->w / 2; // none loaded (yet): half the screen
+	*h = screen->h / 2;
+}
+static int Picker_blankShown(void) { // 1 when the window or a neighbor is showing a blank
+	int shown[3] = {picker.slot, Picker_neighbor(picker.slot, -1), Picker_neighbor(picker.slot, 1)};
+	for (int i=0; i<3; i++) if (shown[i]>=0 && picker.loaded[shown[i]] && !picker.previews[shown[i]]) return 1;
+	return 0;
+}
 static void Picker_drawNeighbor(SDL_Surface* screen, int slot, int x, int cy, int dir) { // x is the edge facing the window, cy its preview's middle
 	if (slot<0 || !picker.loaded[slot]) return;
 	SDL_Surface* preview = picker.previews[slot];
 	if (!preview) { // a state without a preview still shows that it is there
-		int w = screen->w / 2;
-		SDL_FillRect(screen, &(SDL_Rect){dir>0?x:x-w,cy-screen->h/4,w,screen->h/2}, RGB_DARK_GRAY);
+		int w, h;
+		Picker_blankSize(screen, &w, &h);
+		SDL_FillRect(screen, &(SDL_Rect){dir>0?x:x-w,cy-h/2,w,h}, RGB_DARK_GRAY);
 		return;
 	}
 	SDL_Rect rect = {dir>0?x:x-preview->w,cy-preview->h/2};
@@ -1394,8 +1410,9 @@ static void Picker_draw(SDL_Surface* screen) {
 	SDL_Surface* preview = picker.previews[picker.slot];
 	int saved = 0;
 	for (int i=0; i<STATE_SLOT_COUNT; i++) saved += picker.has[i];
-	int bw = preview ? preview->w : screen->w / 2;
-	int bh = preview ? preview->h : screen->h / 2;
+	int bw, bh;
+	if (preview) { bw = preview->w; bh = preview->h; }
+	else Picker_blankSize(screen, &bw, &bh);
 	int r = SCALE1(PICKER_RADIUS);
 	int pw = (MAX(bw, SCALE1(15*saved))) + r*2; // MAX has no outer parentheses
 	int ph = bh + SCALE1(PICKER_RADIUS*3 + PICKER_DOTS_H);
@@ -1969,7 +1986,9 @@ int main (int argc, char *argv[]) {
 				}
 			}
 			else if (!dirty) { // a press is drawn first, then the loading goes on: what is on screen in one go, the rest one per pass
-				while (Picker_loadNext(screen)==2) dirty = 1;
+				int r;
+				while ((r = Picker_loadNext(screen))==2) dirty = 1;
+				if (r==1 && Picker_blankShown()) dirty = 1; // a blank may now take the shape of the one just loaded
 			}
 		}
 		else if (show_version) {
