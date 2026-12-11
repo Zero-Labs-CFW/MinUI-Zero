@@ -5622,10 +5622,11 @@ static int OptionShortcuts_openMenu(MenuList* list, int i) {
 }
 
 // Save for console: when other consoles have games on the card, a checklist with this console first and
-// On, the others Off. A saves this console as always (when On) and copies the shortcuts and the
-// global-owned Frontend options into each other console set On. B writes nothing.
+// Yes, the others No. A saves this console as always (when Yes) and copies the shortcuts and the
+// global-owned Frontend options into each other console set to Yes. B writes nothing.
 #define SAVE_ALL_MAX 128
-#define SAVE_ALL_NAME 24 // fits beside On/Off on a 640x480 screen
+static char* SaveAll_labels[] = { "No", "Yes", NULL }; // each row asks: save to this console?
+#define SAVE_ALL_NAME 24 // fits beside No/Yes on a 640x480 screen
 typedef struct SaveAllConsole {
 	char dir[256]; // config dir in USERDATA_PATH, eg. GB-gambatte
 	char name[64];
@@ -5637,7 +5638,7 @@ static int SaveAll_onConfirm(MenuList* list, int i) {
 }
 static MenuList SaveAll_menu = {
 	.type = MENU_VAR,
-	.desc = "Consoles set On get the shortcuts and screen settings.", // one line: the hints sit below it
+	.desc = "Consoles set to Yes get the shortcuts and screen settings.", // one line: the hints sit below it
 	.on_confirm = SaveAll_onConfirm,
 	.hints = (char*[]){ "B","BACK", "A","SAVE", NULL },
 	.items = NULL,
@@ -5734,7 +5735,7 @@ static char* SaveAll_run(void) {
 	}
 	for (int i=0; i<count; i++) {
 		items[i].name = consoles[i].name;
-		items[i].values = onoff_labels;
+		items[i].values = SaveAll_labels;
 		items[i].value = i==0;
 	}
 	if (count>1) { // no other console yet: nothing to pick, save right away
