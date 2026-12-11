@@ -1256,7 +1256,7 @@ static void readyResume(Entry* entry) {
 #define PICKER_RADIUS 4 // the window matches minarch's in-game Save/Load preview
 #define PICKER_GAP 8 // between the window and its neighbors
 #define PICKER_DOTS_H 6 // the current slot's dot, ASSET_PAGE
-#define PICKER_CLOCK_SET 1704067200 // 2024-01-01: a clock or state time before this was never set (the Miyoo has no RTC)
+#define PICKER_CLOCK_SET 1704067200 // 2024-01-01: a clock or state time before this was never set (an original Miyoo Mini has no RTC, a backup cell can die)
 static struct {
 	int ready; // scanned for the selected game
 	int open;
