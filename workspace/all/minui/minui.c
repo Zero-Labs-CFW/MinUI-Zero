@@ -2070,6 +2070,7 @@ int main (int argc, char *argv[]) {
 	
 			if (selected!=top->selected) {
 				top->selected = selected;
+				resume_held_at = 0; // a press belongs to the game it started on
 				dirty = 1;
 			}
 	
@@ -2080,8 +2081,12 @@ int main (int argc, char *argv[]) {
 			if (total>0 && can_resume && PAD_justPressed(BTN_RESUME)) resume_held_at = now ? now : 1;
 			if (!can_resume) resume_held_at = 0;
 			if (resume_held_at && PAD_isPressed(BTN_RESUME) && now-resume_held_at>=RESUME_HOLD_MS) {
-				resume_held_at = 0; // a hold never resumes, even when there is nothing to pick
-				if (Picker_open(top->entries->items[top->selected], screen)) dirty = 1;
+				resume_held_at = 0;
+				if (!Picker_open(top->entries->items[top->selected], screen)) { // nothing to pick: resume as a tap would
+					should_resume = 1;
+					Entry_open(top->entries->items[top->selected]);
+				}
+				dirty = 1;
 			}
 			else if (total>0 && resume_held_at && PAD_justReleased(BTN_RESUME)) {
 				resume_held_at = 0;
