@@ -1375,10 +1375,10 @@ static void Picker_drawNeighbor(SDL_Surface* screen, int slot, int x, int cy, in
 	}
 	SDL_Rect rect = {dir>0?x:x-preview->w,cy-preview->h/2};
 	SDL_BlitSurface(preview, NULL, screen, &rect); // leaves the part on screen in rect
-	// dim to 5/8 on the RGB565 screen: SDL_SetSurfaceColorMod took 25 ms here on the Miyoo, this takes 1
+	// dim to 3/4 on the RGB565 screen: SDL_SetSurfaceColorMod took 25 ms here on the Miyoo, this takes 1
 	for (int y=0; y<rect.h; y++) {
 		uint16_t* px = (uint16_t*)((uint8_t*)screen->pixels + (rect.y+y) * screen->pitch) + rect.x;
-		for (int i=0; i<rect.w; i++) px[i] = ((px[i]>>1) & 0x7bef) + ((px[i]>>3) & 0x18e3);
+		for (int i=0; i<rect.w; i++) px[i] = ((px[i]>>1) & 0x7bef) + ((px[i]>>2) & 0x39e7);
 	}
 }
 static void Picker_draw(SDL_Surface* screen) {
