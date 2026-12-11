@@ -1244,142 +1244,136 @@ static void readyResume(Entry* entry) {
 // Save state picker: hold X on a resumable game to choose which slot to resume (issue #6). Reads the
 // same files minarch's Save/Load menu writes: the state is <tag>-<core>/<rom>.st<N> under
 // SHARED_USERDATA_PATH (hidden while a <state>.txn marker says a multi-disc save is incomplete) and its
-// preview is .minui/<EMU>/<rom>.<N>.bmp, a raw core frame. Only the shown slot's preview is resident,
-// and only while the picker is open. One gesture: keep X held, left/right to choose, release to load.
-// B is under the thumb holding X, so the way out is a Cancel stop between the last slot and the first.
+// preview is .minui/<EMU>/<rom>.<N>.bmp, usually a raw core frame (a card that came from another firmware
+// can hold a full screen PNG under that name). Left/right to choose, A loads, B goes back. The neighbors
+// peek in from the sides, so there are no page dots and the ends do not wrap.
+// Opening has to feel instant: the shown preview loads while X is still on its way to a hold, the others
+// one per idle pass of the menu loop, and all of them stay scaled in memory until the picker closes.
 #define STATE_SLOT_COUNT 8 // minarch's MENU_SLOT_COUNT
-#define RESUME_HOLD_MS 500 // X held this long opens the picker; a tap still resumes on release
-#define PICKER_CANCEL STATE_SLOT_COUNT // picker.slot on the Back stop
-#define PICKER_RADIUS 4 // the window and pagination match minarch's in-game Save/Load preview
-#define PICKER_PAGINATION 6
+#define RESUME_HOLD_MS 250 // X held this long opens the picker; a tap still resumes on release
+#define PICKER_PRELOAD_MS 100 // X held this long is probably not a tap: start on the shown preview
+#define PICKER_RADIUS 4 // the window matches minarch's in-game Save/Load preview
+#define PICKER_GAP 8 // between the window and its neighbors
 static struct {
+	int ready; // scanned for the selected game
 	int open;
-	int slot; // the slot shown, or PICKER_CANCEL
+	int slot; // the slot shown
 	int has[STATE_SLOT_COUNT];
+	int loaded[STATE_SLOT_COUNT]; // preview tried, it may still be NULL
 	char base[MAX_PATH]; // .minui/<EMU>/<rom>, slot_path without ".txt"
-	SDL_Surface* preview; // the shown slot's preview, scaled to fit the window, or NULL
+	SDL_Surface* previews[STATE_SLOT_COUNT]; // scaled to fit the window
 } picker;
 
 static void Picker_close(void) {
-	if (picker.preview) SDL_FreeSurface(picker.preview);
-	picker.preview = NULL;
-	picker.open = 0;
+	for (int i=0; i<STATE_SLOT_COUNT; i++) {
+		if (picker.previews[i]) SDL_FreeSurface(picker.previews[i]);
+	}
+	memset(&picker, 0, sizeof(picker));
 }
-// the preview box: half the screen, the same as minarch's in-game Save/Load preview
-static int Picker_maxWidth(SDL_Surface* screen) { return screen->w / 2; }
-static int Picker_maxHeight(SDL_Surface* screen) { return screen->h / 2; }
-static void Picker_loadPreview(SDL_Surface* screen) {
-	if (picker.preview) SDL_FreeSurface(picker.preview);
-	picker.preview = NULL;
-	if (picker.slot==PICKER_CANCEL) return;
+static void Picker_load(int slot, SDL_Surface* screen) {
+	if (picker.loaded[slot]) return;
+	picker.loaded[slot] = 1;
 
 	char bmp_path[MAX_PATH];
-	if (snprintf(bmp_path, sizeof(bmp_path), "%s.%d.bmp", picker.base, picker.slot) >= (int)sizeof(bmp_path)) return;
+	if (snprintf(bmp_path, sizeof(bmp_path), "%s.%d.bmp", picker.base, slot) >= (int)sizeof(bmp_path)) return;
 	if (!exists(bmp_path)) return;
-	SDL_Surface* bmp = IMG_Load(bmp_path);
-	SDL_Surface* src = bmp ? SDL_ConvertSurface(bmp, screen->format, 0) : NULL;
-	if (bmp) SDL_FreeSurface(bmp);
+	SDL_Surface* src = IMG_Load(bmp_path);
+	if (src && src->format->BytesPerPixel<2) { // indexed: the scaled copy below would have no palette
+		SDL_Surface* tmp = SDL_ConvertSurface(src, screen->format, 0);
+		SDL_FreeSurface(src);
+		src = tmp;
+	}
 	if (!src) return;
 
-	// Fit the frame, keeping its shape. A frame at least twice as wide as it is tall (PS1 512x240,
-	// 640x240) is a double-width mode, so halve its aspect width.
+	// Fit the frame into half the screen, keeping its shape. A frame at least twice as wide as it is tall
+	// (PS1 512x240, 640x240) is a double-width mode, so halve its aspect width.
 	int aw = src->w >= src->h*2 ? src->w/2 : src->w;
-	int mw = Picker_maxWidth(screen);
-	int mh = Picker_maxHeight(screen);
-	int w = mw;
-	int h = aw>0 ? mw * src->h / aw : 0;
-	if (h>mh) { h = mh; w = mh * aw / src->h; }
-	if (w>0 && h>0) picker.preview = SDL_CreateRGBSurface(0, w, h, screen->format->BitsPerPixel,
-		screen->format->Rmask, screen->format->Gmask, screen->format->Bmask, screen->format->Amask);
-	if (picker.preview) { // nearest neighbor, once per slot change
+	int w = screen->w / 2;
+	int h = aw>0 ? w * src->h / aw : 0;
+	if (h>screen->h/2) { h = screen->h / 2; w = h * aw / src->h; }
+	SDL_Surface* dst = NULL;
+	if (w>0 && h>0) dst = SDL_CreateRGBSurface(0, w, h, src->format->BitsPerPixel,
+		src->format->Rmask, src->format->Gmask, src->format->Bmask, src->format->Amask);
+	if (dst) { // nearest neighbor, then convert: far fewer pixels to convert than in a full screen source
 		int bpp = src->format->BytesPerPixel;
 		for (int y=0; y<h; y++) {
-			uint8_t* d = (uint8_t*)picker.preview->pixels + y * picker.preview->pitch;
-			uint8_t* s = (uint8_t*)src->pixels + (y * src->h / h) * src->pitch;
-			for (int x=0; x<w; x++) memcpy(d + x*bpp, s + (x * src->w / w) * bpp, bpp);
+			uint8_t* d = (uint8_t*)dst->pixels + y * dst->pitch;
+			uint8_t* r = (uint8_t*)src->pixels + (y * src->h / h) * src->pitch;
+			for (int x=0; x<w; x++) memcpy(d + x*bpp, r + (x * src->w / w) * bpp, bpp);
 		}
+		picker.previews[slot] = SDL_ConvertSurface(dst, screen->format, 0);
+		SDL_FreeSurface(dst);
 	}
 	SDL_FreeSurface(src);
 }
-static int Picker_open(Entry* entry, SDL_Surface* screen) {
+static int Picker_neighbor(int slot, int dir) { // the next slot that has a state, or -1 at the end
+	do slot += dir; while (slot>=0 && slot<STATE_SLOT_COUNT && !picker.has[slot]);
+	return slot>=0 && slot<STATE_SLOT_COUNT ? slot : -1;
+}
+static int Picker_loadNext(SDL_Surface* screen) { // one preview, nearest to the shown slot first; 1 when it is on screen
+	for (int d=0; d<STATE_SLOT_COUNT; d++) {
+		for (int dir=1; dir>=-1; dir-=2) {
+			int slot = picker.slot + d*dir;
+			if (slot<0 || slot>=STATE_SLOT_COUNT || !picker.has[slot] || picker.loaded[slot]) continue;
+			Picker_load(slot, screen);
+			return slot==picker.slot || slot==Picker_neighbor(picker.slot, dir);
+		}
+	}
+	return 0;
+}
+static void Picker_scan(Entry* entry) { // find the game's states; picker.slot is -1 when it has none
 	Picker_close();
+	picker.ready = 1;
+	picker.slot = -1;
 	char emu_name[MAX_PATH], core[128];
 	getEmuName(entry->path, emu_name);
 	getCoreName(emu_name, core);
 	size_t len = strlen(slot_path);
-	if (!core[0] || len<5) return 0;
+	if (!core[0] || len<5) return;
 	snprintf(picker.base, sizeof(picker.base), "%.*s", (int)len-4, slot_path);
 	char* rom_file = strrchr(picker.base, '/') + 1;
 
-	int count = 0;
 	for (int i=0; i<STATE_SLOT_COUNT; i++) {
 		char state_path[MAX_PATH], txn_path[MAX_PATH+8];
 		snprintf(state_path, sizeof(state_path), "%s/%s-%s/%s.st%d", SHARED_USERDATA_PATH, emu_name, core, rom_file, i);
 		snprintf(txn_path, sizeof(txn_path), "%s.txn", state_path);
 		picker.has[i] = exists(state_path) && !exists(txn_path);
-		count += picker.has[i];
 	}
-	if (!count) return 0;
 
 	// start on the slot a tap would resume
-	picker.slot = getInt(slot_path);
-	if (picker.slot<0 || picker.slot>=STATE_SLOT_COUNT || !picker.has[picker.slot]) {
-		picker.slot = 0;
-		while (!picker.has[picker.slot]) picker.slot += 1;
-	}
-	picker.open = 1;
-	Picker_loadPreview(screen);
-	return 1;
-}
-static void Picker_step(int dir, SDL_Surface* screen) { // to the next slot that has a state, wrapping through Back
-	int slot = picker.slot;
-	do slot = (slot + dir + STATE_SLOT_COUNT+1) % (STATE_SLOT_COUNT+1); while (slot!=PICKER_CANCEL && !picker.has[slot]);
+	int slot = getInt(slot_path);
+	if (slot<0 || slot>=STATE_SLOT_COUNT || !picker.has[slot]) slot = Picker_neighbor(-1, 1);
 	picker.slot = slot;
-	Picker_loadPreview(screen);
 }
-static void Picker_ring(SDL_Surface* screen, int x, int y, int fg, int bg) { // the Back dot: ASSET_PAGE sized and hollow
-	int d = SCALE1(6);
-	float outer = d / 2.0f;
-	float inner = outer - SCALE1(1);
-	for (int py=0; py<d; py++) {
-		for (int px=0; px<d; px++) {
-			float r = sqrtf((px+0.5f-outer)*(px+0.5f-outer) + (py+0.5f-outer)*(py+0.5f-outer));
-			float a = fminf(outer-r, r-inner) + 0.5f;
-			if (a<=0) continue;
-			if (a>1) a = 1;
-			int c = bg + (fg-bg) * a;
-			SDL_FillRect(screen, &(SDL_Rect){x+px,y+py,1,1}, SDL_MapRGB(screen->format, c,c,c));
-		}
+static void Picker_drawNeighbor(SDL_Surface* screen, int slot, int x, int dir) { // x is the edge facing the window
+	if (slot<0 || !picker.loaded[slot]) return;
+	SDL_Surface* preview = picker.previews[slot];
+	if (!preview) { // a state without a preview still shows that it is there
+		int w = screen->w / 2;
+		SDL_FillRect(screen, &(SDL_Rect){dir>0?x:x-w,screen->h/4,w,screen->h/2}, RGB_DARK_GRAY);
+		return;
 	}
+	SDL_SetSurfaceColorMod(preview, 0x60,0x60,0x60);
+	SDL_BlitSurface(preview, NULL, screen, &(SDL_Rect){dir>0?x:x-preview->w,(screen->h-preview->h)/2});
+	SDL_SetSurfaceColorMod(preview, 0xff,0xff,0xff);
 }
 static void Picker_draw(SDL_Surface* screen) {
-	int back = picker.slot==PICKER_CANCEL;
-	int hw = Picker_maxWidth(screen);
-	int hh = Picker_maxHeight(screen);
-	int pw = hw + SCALE1(PICKER_RADIUS*2);
-	int ph = hh + SCALE1(PICKER_RADIUS*3 + PICKER_PAGINATION);
+	int hw = screen->w / 2;
+	int hh = screen->h / 2;
+	int pw = hw + SCALE1(PICKER_RADIUS)*2;
+	int ph = hh + SCALE1(PICKER_RADIUS)*2;
 	int ox = (screen->w - pw) / 2;
 	int oy = (screen->h - ph) / 2;
-	if (!back) GFX_blitRect(ASSET_STATE_BG, screen, &(SDL_Rect){ox,oy,pw,ph}); // no window on Back: nothing would load
-	ox += SCALE1(PICKER_RADIUS);
-	oy += SCALE1(PICKER_RADIUS);
-	SDL_Rect preview_rect = {ox,oy,hw,hh};
-	if (!back) SDL_FillRect(screen, &preview_rect, 0);
-	if (picker.preview) SDL_BlitSurface(picker.preview, NULL, screen, &(SDL_Rect){ox+(hw-picker.preview->w)/2,oy+(hh-picker.preview->h)/2});
-	else GFX_blitMessage(font.large, back ? "Back" : "No Preview", screen, &preview_rect);
-	// one dot per saved state, then a hollow one for Back: left and right only stop on those
-	int stops = 1;
-	for (int i=0; i<STATE_SLOT_COUNT; i++) stops += picker.has[i];
-	ox += (hw - SCALE1(15*stops)) / 2;
-	oy += hh + SCALE1(PICKER_RADIUS);
-	for (int i=0; i<STATE_SLOT_COUNT; i++) {
-		if (!picker.has[i]) continue;
-		if (i==picker.slot) GFX_blitAsset(ASSET_PAGE, NULL, screen, &(SDL_Rect){ox,oy});
-		else GFX_blitAsset(ASSET_DOT, NULL, screen, &(SDL_Rect){ox+4,oy+SCALE1(2)});
-		ox += SCALE1(15);
-	}
-	Picker_ring(screen, ox, oy, back ? 0xff : 0x7f, back ? 0x00 : 0xff);
-	GFX_blitButtonGroup((char*[]){ "X", back ? "RELEASE TO GO BACK" : "RELEASE TO LOAD", NULL }, 0, screen, 1);
+	Picker_drawNeighbor(screen, Picker_neighbor(picker.slot, -1), ox-SCALE1(PICKER_GAP), -1);
+	Picker_drawNeighbor(screen, Picker_neighbor(picker.slot, 1), ox+pw+SCALE1(PICKER_GAP), 1);
+
+	GFX_blitRect(ASSET_STATE_BG, screen, &(SDL_Rect){ox,oy,pw,ph});
+	SDL_Rect box = {ox+SCALE1(PICKER_RADIUS),oy+SCALE1(PICKER_RADIUS),hw,hh};
+	SDL_FillRect(screen, &(SDL_Rect){box.x,box.y,hw,hh}, 0);
+	SDL_Surface* preview = picker.previews[picker.slot];
+	if (preview) SDL_BlitSurface(preview, NULL, screen, &(SDL_Rect){box.x+(hw-preview->w)/2,box.y+(hh-preview->h)/2});
+	else if (picker.loaded[picker.slot]) GFX_blitMessage(font.large, "No Preview", screen, &box);
+	GFX_blitButtonGroup((char*[]){ "B","BACK", "A","LOAD", NULL }, 1, screen, 1);
 }
 
 static void saveLast(char* path);
@@ -1913,27 +1907,21 @@ int main (int argc, char *argv[]) {
 				Picker_close();
 				dirty = 1;
 			}
-			else if (!PAD_isPressed(BTN_RESUME)) { // released: load the shown slot, or leave on Back
-				int slot = picker.slot;
+			else if (PAD_justPressed(BTN_A)) {
+				resume_slot = picker.slot;
+				should_resume = 1;
 				Picker_close();
-				if (slot!=PICKER_CANCEL) {
-					resume_slot = slot;
-					should_resume = 1;
-					Entry_open(top->entries->items[top->selected]);
-				}
+				Entry_open(top->entries->items[top->selected]);
 				dirty = 1;
 			}
-			else if (PAD_justPressed(BTN_LEFT) || PAD_justPressed(BTN_RIGHT)) {
-				Picker_step(PAD_justPressed(BTN_LEFT) ? -1 : 1, screen);
-				dirty = 1;
-			}
-			else if (PAD_justPressed(BTN_UP) || PAD_justPressed(BTN_DOWN)) { // straight to Back from any slot
-				if (picker.slot!=PICKER_CANCEL) {
-					picker.slot = PICKER_CANCEL;
-					Picker_loadPreview(screen);
+			else if (PAD_justRepeated(BTN_LEFT) || PAD_justRepeated(BTN_RIGHT)) {
+				int slot = Picker_neighbor(picker.slot, PAD_justRepeated(BTN_LEFT) ? -1 : 1);
+				if (slot>=0) {
+					picker.slot = slot;
 					dirty = 1;
 				}
 			}
+			else if (!dirty && Picker_loadNext(screen)) dirty = 1; // a press is drawn first, then the loading goes on
 		}
 		else if (show_version) {
 			if (PAD_justPressed(BTN_B) || PAD_tappedMenu(now)) {
@@ -2078,25 +2066,36 @@ int main (int argc, char *argv[]) {
 			if (selected!=top->selected) {
 				top->selected = selected;
 				resume_held_at = 0; // a press belongs to the game it started on
+				Picker_close();
 				dirty = 1;
 			}
 	
 			if (dirty && total>0) readyResume(top->entries->items[top->selected]);
 
 			// X resumes on release, so telling a hold from a tap costs a tap nothing. A press only
-			// counts when it started here, so the release after the picker closes resumes nothing.
+			// counts when it started here, so one that began in the picker resumes nothing.
 			if (total>0 && can_resume && PAD_justPressed(BTN_RESUME)) resume_held_at = now ? now : 1;
 			if (!can_resume) resume_held_at = 0;
-			if (resume_held_at && PAD_isPressed(BTN_RESUME) && now-resume_held_at>=RESUME_HOLD_MS) {
-				resume_held_at = 0;
-				if (!Picker_open(top->entries->items[top->selected], screen)) { // nothing to pick: resume as a tap would
-					should_resume = 1;
-					Entry_open(top->entries->items[top->selected]);
+			if (resume_held_at && PAD_isPressed(BTN_RESUME)) {
+				uint32_t held = now - resume_held_at;
+				if (held>=PICKER_PRELOAD_MS && !picker.ready) {
+					Picker_scan(top->entries->items[top->selected]);
+					if (picker.slot>=0) Picker_load(picker.slot, screen);
 				}
-				dirty = 1;
+				else if (held>=RESUME_HOLD_MS) {
+					resume_held_at = 0;
+					if (picker.slot>=0) picker.open = 1;
+					else { // nothing to pick: resume as a tap would
+						Picker_close();
+						should_resume = 1;
+						Entry_open(top->entries->items[top->selected]);
+					}
+					dirty = 1;
+				}
 			}
 			else if (total>0 && resume_held_at && PAD_justReleased(BTN_RESUME)) {
 				resume_held_at = 0;
+				Picker_close();
 				should_resume = 1;
 				Entry_open(top->entries->items[top->selected]);
 				dirty = 1;
