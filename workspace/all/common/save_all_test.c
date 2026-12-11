@@ -14,6 +14,7 @@
 #include <errno.h>
 
 #define BTN_ID_NONE -1
+#define LOG_info(...) ((void)0)
 
 #include "save_all_extracted.h"
 
@@ -215,6 +216,34 @@ int main(void) {
 	for (int i=0; i<65; i++) many[i] = (CfgLine){ "k", "v" };
 	r = rewrite("a = b\n", many, 65);
 	ck(r == NULL, "more than 64 lines: fails, no partial output");
+
+	// ---- a shortcut never lands on a button the target console plays with ----
+	{
+		const char* target =
+			"bind B Button = B\n"
+			"bind L2 Button = L2\n"
+			"bind R2 Button = MENU+R2:artifact\r\n"
+			"bind Save State = L2\n"      // the pushed shortcut line itself is not a control
+			"bind Load State = NONE\n";
+		CfgLine sc[] = {
+			{ "minarch_screen_scaling", "Aspect" },
+			{ "bind Save State", "L2" },       // L2 is a PS control there: skipped
+			{ "bind Load State", "R1" },       // free: pushed
+			{ "bind Reset Game", "MENU+R2" },  // a control behind the artifact and CRLF: skipped
+			{ "bind Toggle FF", "NONE" },      // NONE is never a collision
+		};
+		Config_skipCollisions(target, strlen(target), sc, 5);
+		ck(sc[0].value && !strcmp(sc[0].value, "Aspect"), "collision: a non-bind line is untouched");
+		ck(sc[1].value == NULL, "collision: a shortcut on a control button is not pushed");
+		ck(sc[2].value && !strcmp(sc[2].value, "R1"), "collision: a free button is pushed");
+		ck(sc[3].value == NULL, "collision: a control value with an artifact and CRLF still matches");
+		ck(sc[4].value && !strcmp(sc[4].value, "NONE"), "collision: NONE is pushed as is");
+
+		CfgLine fresh[] = { { "bind Save State", "L2" }, { "bind Load State", "MENU+L1" } };
+		Config_skipCollisions("", 0, fresh, 2);
+		ck(fresh[0].value == NULL, "never saved console: a bare button shortcut is not pushed");
+		ck(fresh[1].value && !strcmp(fresh[1].value, "MENU+L1"), "never saved console: a MENU+ shortcut is pushed");
+	}
 
 	printf("\n=== save for console: %s ===\n", failures ? "FAILURES" : "ALL PASS");
 	return failures ? 1 : 0;
