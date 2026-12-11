@@ -6055,6 +6055,24 @@ static void Menu_scale(SDL_Surface* src, SDL_Surface* dst) {
 	// LOG_info("successful\n");
 }
 
+static void Menu_loadPreview(int slot, SDL_Surface** previews, int* tried) { // scaled into a half screen surface, once
+	if (tried[slot]) return;
+	tried[slot] = 1;
+	char bmp_path[MAX_PATH];
+	snprintf(bmp_path, sizeof(bmp_path), "%s/%s.%d.bmp", menu.minui_dir, game.name, slot);
+	if (!exists(bmp_path)) return;
+	SDL_Surface* bmp = IMG_Load(bmp_path);
+	SDL_Surface* raw_preview = bmp ? SDL_ConvertSurface(bmp, screen->format, SDL_SWSURFACE) : NULL;
+	SDL_Surface* preview = raw_preview ? SDL_CreateRGBSurface(SDL_SWSURFACE,DEVICE_WIDTH/2,DEVICE_HEIGHT/2,FIXED_DEPTH,RGBA_MASK_565) : NULL;
+	if (preview) {
+		SDL_FillRect(preview, NULL, 0);
+		Menu_scale(raw_preview, preview);
+		previews[slot] = preview;
+	}
+	else LOG_error("Unable to load state preview: %s (%s)\n", bmp_path, SDL_GetError());
+	if (raw_preview) SDL_FreeSurface(raw_preview);
+	if (bmp) SDL_FreeSurface(bmp);
+}
 static void Menu_initState(void) {
 	if (exists(menu.slot_path)) menu.slot = getInt(menu.slot_path);
 	if (menu.slot==8) menu.slot = 0;
@@ -6313,9 +6331,10 @@ static void Menu_loop(void) {
 	int ignore_menu = 0;
 	int menu_start = 0;
 	
-	SDL_Surface* preview = SDL_CreateRGBSurface(SDL_SWSURFACE,DEVICE_WIDTH/2,DEVICE_HEIGHT/2,FIXED_DEPTH,RGBA_MASK_565);
-	int preview_slot = -1;
-	int preview_valid = 0;
+	// Every slot's preview is scaled once and kept until the menu closes: the shown slot loads when it is needed,
+	// the others one per idle frame, nearest first, so left/right is a blit instead of a load (20-350 ms on the Miyoo)
+	SDL_Surface* previews[MENU_SLOT_COUNT] = {0};
+	int preview_tried[MENU_SLOT_COUNT] = {0};
 	
 	while (show_menu) {
 		GFX_startFrame();
@@ -6362,6 +6381,7 @@ static void Menu_loop(void) {
 		
 		if (dirty && (selected==ITEM_SAVE || selected==ITEM_LOAD)) {
 			Menu_updateState();
+			if (menu.preview_exists) Menu_loadPreview(menu.slot, previews, preview_tried);
 		}
 		
 		// Favorites: Y here favorites or unfavorites THE GAME BEING PLAYED (Dan, 2026-09-16). Doing it
@@ -6393,6 +6413,10 @@ static void Menu_loop(void) {
 				break;
 				
 				case ITEM_SAVE: {
+					// a failed save may still have replaced the preview: load it again if the menu stays
+					if (previews[menu.slot]) SDL_FreeSurface(previews[menu.slot]);
+					previews[menu.slot] = NULL;
+					preview_tried[menu.slot] = 0;
 					if (Menu_saveState()) {
 						status = STATUS_SAVE;
 						show_menu = 0;
@@ -6574,27 +6598,9 @@ static void Menu_loop(void) {
 				oy += SCALE1(WINDOW_RADIUS);
 				
 				int preview_ready = 0;
-				if (preview && menu.preview_exists) { // has save, has preview
-					if (preview_slot != menu.slot) {
-						preview_slot = menu.slot;
-						preview_valid = 0;
-						SDL_Surface* bmp = IMG_Load(menu.bmp_path);
-						SDL_Surface* raw_preview = bmp
-							? SDL_ConvertSurface(bmp, screen->format, SDL_SWSURFACE)
-							: NULL;
-						if (raw_preview) {
-							SDL_FillRect(preview, NULL, 0);
-							Menu_scale(raw_preview, preview);
-							preview_valid = 1;
-						}
-						else LOG_error("Unable to load state preview: %s (%s)\n", menu.bmp_path, SDL_GetError());
-						if (raw_preview) SDL_FreeSurface(raw_preview);
-						if (bmp) SDL_FreeSurface(bmp);
-					}
-					if (preview_valid) {
-						SDL_BlitSurface(preview, NULL, screen, &(SDL_Rect){ox,oy});
-						preview_ready = 1;
-					}
+				if (menu.preview_exists && previews[menu.slot]) { // has save, has preview
+					SDL_BlitSurface(previews[menu.slot], NULL, screen, &(SDL_Rect){ox,oy});
+					preview_ready = 1;
 				}
 				if (!preview_ready) {
 					SDL_Rect preview_rect = {ox,oy,hw,hh};
@@ -6620,11 +6626,22 @@ static void Menu_loop(void) {
 			}
 			dirty = 0;
 		}
-		else GFX_sync();
+		else {
+			// idle frame: preload one more slot's preview while Save or Load is selected
+			if (selected==ITEM_SAVE || selected==ITEM_LOAD) {
+				for (int d=1; d<MENU_SLOT_COUNT; d++) {
+					int slot = (menu.slot + (d&1 ? (d+1)/2 : MENU_SLOT_COUNT-d/2)) % MENU_SLOT_COUNT;
+					if (preview_tried[slot]) continue;
+					Menu_loadPreview(slot, previews, preview_tried);
+					break;
+				}
+			}
+			GFX_sync();
+		}
 		hdmimon();
 	}
 	
-	SDL_FreeSurface(preview);
+	for (int i=0; i<MENU_SLOT_COUNT; i++) if (previews[i]) SDL_FreeSurface(previews[i]);
 	
 	PAD_reset();
 
