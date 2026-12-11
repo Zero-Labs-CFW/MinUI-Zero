@@ -2085,7 +2085,33 @@ static void Config_readOptionsString(char* cfg, int is_user, int user_version) {
 		OptionList_setOptionValue(&config.core, option->key, value);
 	}
 }
-static void Config_readControlsString(char* cfg) {
+// Controls get the same one-shot migration as options, with their own stamp: Save for console
+// stamps pushed cfgs with CFG_VERSION only when it pushed every option the table could drop, and
+// it never pushes a control, so a control entry in cfg_stale_keys would leave every pushed cfg
+// unstamped. A saved cfg below a bind's version drops that bind once, and only where the pak's
+// default.cfg binds it to `to`; Config_write stamps CFG_BINDS_VERSION, so a later choice sticks.
+#define CFG_BINDS_VERSION 1
+#define CFG_BINDS_VERSION_KEY "minarch_binds_version"
+static const CfgStaleKey cfg_stale_binds[] = {
+	// v1: TrimUI PS binds the Brick Pro stick clicks; a cfg saved before carried L3/R3 = NONE
+	{ "bind L3 Button", "L3", 1 },
+	{ "bind R3 Button", "R3", 1 },
+	{ NULL, NULL, 0 },
+};
+static int Config_dropStaleBind(const char* key, int binds_version) {
+	for (int i=0; cfg_stale_binds[i].key; i++) {
+		const CfgStaleKey* e = &cfg_stale_binds[i];
+		if (strcmp(key, e->key) || binds_version >= e->version) continue;
+		char shipped[256];
+		if (!config.default_cfg || !Config_getValue(config.default_cfg, key, shipped, NULL)) return 0;
+		char* colon = strrchr(shipped, ':');
+		if (colon) *colon = '\0';
+		return !strcmp(shipped, e->to);
+	}
+	return 0;
+}
+// binds_version: -1 for the shipped default.cfg, else the saved cfg's CFG_BINDS_VERSION_KEY (0 when it has none)
+static void Config_readControlsString(char* cfg, int binds_version) {
 	if (!cfg) return;
 
 	LOG_info("Config_readControlsString\n");
@@ -2100,6 +2126,10 @@ static void Config_readControlsString(char* cfg) {
 		
 		if (!Config_getValue(cfg, key, value, NULL)) continue;
 		if ((tmp = strrchr(value, ':'))) *tmp = '\0'; // this is a binding artifact in default.cfg, ignore
+		if (binds_version>=0 && Config_dropStaleBind(key, binds_version)) {
+			LOG_info("migrating saved cfg (binds v%d -> v%d): dropping %s = %s\n", binds_version, CFG_BINDS_VERSION, key, value);
+			continue;
+		}
 		
 		int id = -1;
 		for (int j=0; button_labels[j]; j++) {
@@ -2235,8 +2265,12 @@ static void Config_readOptions(void) {
 	// screen_scaling = SCALE_NATIVE; // TODO: tmp
 }
 static void Config_readControls(void) {
-	Config_readControlsString(config.default_cfg);
-	Config_readControlsString(config.user_cfg);
+	Config_readControlsString(config.default_cfg, -1);
+	int binds_version = 0;
+	char value[256];
+	if (config.user_cfg && Config_getValue(config.user_cfg, CFG_BINDS_VERSION_KEY, value, NULL))
+		binds_version = Config_parseVersion(value);
+	Config_readControlsString(config.user_cfg, binds_version);
 }
 
 typedef struct ConfigBuffer {
@@ -2299,6 +2333,7 @@ static int Config_write(int override) {
 	// Stamp FIRST, so a save that is truncated mid-write is never mistaken for a current one.
 	// This is what makes the migration one-shot: everything below is a deliberate choice now.
 	ConfigBuffer_append(&contents, "%s = %d\n", CFG_VERSION_KEY, CFG_VERSION);
+	ConfigBuffer_append(&contents, "%s = %d\n", CFG_BINDS_VERSION_KEY, CFG_BINDS_VERSION);
 
 	for (int i=0; config.frontend.options[i].key; i++) {
 		Option* option = &config.frontend.options[i];
