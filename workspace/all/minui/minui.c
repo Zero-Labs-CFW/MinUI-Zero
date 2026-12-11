@@ -8,6 +8,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <sys/stat.h>
 
 #include <math.h>
 #include <time.h>
@@ -1255,6 +1256,7 @@ static void readyResume(Entry* entry) {
 #define PICKER_RADIUS 4 // the window matches minarch's in-game Save/Load preview
 #define PICKER_GAP 8 // between the window and its neighbors
 #define PICKER_DOTS_H 6 // the current slot's dot, ASSET_PAGE
+#define PICKER_CLOCK_SET 1704067200 // 2024-01-01: a clock or state time before this was never set (the Miyoo has no RTC)
 static struct {
 	int ready; // scanned for the selected game
 	int open;
@@ -1263,11 +1265,14 @@ static struct {
 	int loaded[STATE_SLOT_COUNT]; // preview tried, it may still be NULL
 	char base[MAX_PATH]; // .minui/<EMU>/<rom>, slot_path without ".txt"
 	SDL_Surface* previews[STATE_SLOT_COUNT]; // scaled to fit the window
+	time_t mtime[STATE_SLOT_COUNT]; // when the state was saved, 0 when that cannot be shown
+	SDL_Surface* labels[STATE_SLOT_COUNT]; // its age as text, drawn once
 } picker;
 
 static void Picker_close(void) {
 	for (int i=0; i<STATE_SLOT_COUNT; i++) {
 		if (picker.previews[i]) SDL_FreeSurface(picker.previews[i]);
+		if (picker.labels[i]) SDL_FreeSurface(picker.labels[i]);
 	}
 	memset(&picker, 0, sizeof(picker));
 }
@@ -1365,6 +1370,8 @@ static void Picker_scan(Entry* entry) { // find the game's states; picker.slot i
 		snprintf(state_path, sizeof(state_path), "%s/%s-%s/%s.st%d", SHARED_USERDATA_PATH, emu_name, core, rom_file, i);
 		snprintf(txn_path, sizeof(txn_path), "%s.txn", state_path);
 		picker.has[i] = exists(state_path) && !exists(txn_path);
+		struct stat st;
+		if (picker.has[i] && stat(state_path, &st)==0) picker.mtime[i] = st.st_mtime;
 	}
 
 	// start on the slot a tap would resume
@@ -1404,6 +1411,37 @@ static void Picker_drawNeighbor(SDL_Surface* screen, int slot, int x, int cy, in
 		for (int i=0; i<rect.w; i++) px[i] = ((px[i]>>1) & 0x7bef) + ((px[i]>>2) & 0x39e7);
 	}
 }
+static SDL_Surface* Picker_label(int slot) { // how long ago the state was saved; NULL when the clock cannot say
+	if (picker.labels[slot] || !picker.mtime[slot]) return picker.labels[slot];
+	time_t now = time(NULL);
+	time_t t = picker.mtime[slot];
+	if (now<PICKER_CLOCK_SET || t<PICKER_CLOCK_SET || t>now+60) { picker.mtime[slot] = 0; return NULL; }
+
+	struct tm then, today;
+	localtime_r(&t, &then);
+	localtime_r(&now, &today);
+	struct tm a = then, b = today; // calendar days apart, counted between midnights
+	a.tm_hour = a.tm_min = a.tm_sec = 0; a.tm_isdst = -1;
+	b.tm_hour = b.tm_min = b.tm_sec = 0; b.tm_isdst = -1;
+	long days = (long)((difftime(mktime(&b), mktime(&a)) + 43200) / 86400);
+	long age = (long)(now - t);
+
+	char text[32];
+	if (age<60) snprintf(text, sizeof(text), "Just now");
+	else if (age<3600) snprintf(text, sizeof(text), "%ld min ago", age/60);
+	else if (days==0 || age<6*3600) snprintf(text, sizeof(text), "%ld hr ago", age/3600);
+	else if (days==1) snprintf(text, sizeof(text), "Yesterday");
+	else if (days<7) snprintf(text, sizeof(text), "%ld days ago", days);
+	else {
+		char month[8];
+		strftime(month, sizeof(month), "%b", &then);
+		if (then.tm_year==today.tm_year) snprintf(text, sizeof(text), "%s %d", month, then.tm_mday);
+		else snprintf(text, sizeof(text), "%s %d, %d", month, then.tm_mday, then.tm_year+1900);
+	}
+	picker.labels[slot] = TTF_RenderUTF8_Blended(font.small, text, COLOR_WHITE);
+	if (!picker.labels[slot]) picker.mtime[slot] = 0;
+	return picker.labels[slot];
+}
 static void Picker_draw(SDL_Surface* screen) {
 	// the window hugs the preview, so its white edge has the game's shape and no black bars inside;
 	// below the preview is one dot per saved state, as in minarch's in-game Save/Load window
@@ -1423,6 +1461,8 @@ static void Picker_draw(SDL_Surface* screen) {
 	Picker_drawNeighbor(screen, Picker_neighbor(picker.slot, 1), ox+pw+SCALE1(PICKER_GAP), cy, 1);
 
 	GFX_blitRect(ASSET_STATE_BG, screen, &(SDL_Rect){ox,oy,pw,ph});
+	SDL_Surface* label = Picker_label(picker.slot); // above the window: below it the footer can run into it
+	if (label) SDL_BlitSurface(label, NULL, screen, &(SDL_Rect){(screen->w-label->w)/2,oy-SCALE1(4)-label->h});
 	SDL_Rect box = {ox+(pw-bw)/2,oy+r,bw,bh};
 	if (preview) SDL_BlitSurface(preview, NULL, screen, &(SDL_Rect){box.x,box.y});
 	else {
