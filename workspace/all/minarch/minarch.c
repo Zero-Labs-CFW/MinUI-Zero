@@ -5172,6 +5172,7 @@ typedef struct MenuList {
 	MenuItem* items;
 	MenuList_callback_t on_confirm;
 	MenuList_callback_t on_change;
+	char** hints; // button hint pairs for the bottom right, NULL for none; desc then sits above them
 } MenuList;
 
 static int Menu_message(char* message, char** pairs) {
@@ -5636,8 +5637,9 @@ static int SaveAll_onConfirm(MenuList* list, int i) {
 }
 static MenuList SaveAll_menu = {
 	.type = MENU_VAR,
-	.desc = "Other consoles set On get the\nshortcuts and screen settings.",
+	.desc = "Consoles set On get the shortcuts and screen settings.", // one line: the hints sit below it
 	.on_confirm = SaveAll_onConfirm,
+	.hints = (char*[]){ "B","BACK", "A","SAVE", NULL },
 	.items = NULL,
 };
 static int SaveAll_compare(const void* a, const void* b) {
@@ -6220,12 +6222,13 @@ static int Menu_options(MenuList* list) {
 			
 			if (!desc && list->desc) desc = list->desc;
 			
+			if (list->hints) GFX_blitButtonGroup(list->hints, 1, screen, 1);
 			if (desc) {
 				int w,h;
 				GFX_sizeText(font.tiny, desc, SCALE1(12), &w,&h);
 				GFX_blitText(font.tiny, desc, SCALE1(12), COLOR_WHITE, screen, &(SDL_Rect){
 					(screen->w - w) / 2,
-					screen->h - SCALE1(PADDING) - h,
+					screen->h - SCALE1(PADDING + (list->hints ? PILL_SIZE + 2 : 0)) - h,
 					w,h
 				});
 			}
