@@ -942,6 +942,7 @@ pull_plan(){ # <base url> <plan> <status label> : stage every planned file
 				kw=0; while [ "$kw" -lt 60 ] && ! ping -c1 -W2 "$PEER_IP" >/dev/null 2>&1; do
 					stopped && { stop_ui; dbg "pull: stopped by user during bundle $k"; return 2; }
 					sleep 1; kw=$((kw+3)); done
+				[ "$kw" = 0 ] && sleep 2   # the peer answers ping: still give its server a moment before the next try
 				stopped && { stop_ui; dbg "pull: stopped by user during bundle $k"; return 2; }
 				prog "$3"; continue
 			fi
