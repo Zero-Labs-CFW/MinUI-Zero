@@ -6076,6 +6076,7 @@ static void Menu_loadPreview(int slot, SDL_Surface** previews, int* tried) { // 
 static void Menu_initState(void) {
 	if (exists(menu.slot_path)) menu.slot = getInt(menu.slot_path);
 	if (menu.slot==8) menu.slot = 0;
+	if (menu.slot<0 || menu.slot>=MENU_SLOT_COUNT) menu.slot = 0; // a corrupt pointer would index past the preview cache
 	
 	menu.save_exists = 0;
 	menu.preview_exists = 0;
@@ -6450,6 +6451,13 @@ static void Menu_loop(void) {
 							SDL_FillRect(backing, NULL, 0);
 							Menu_scale(menu.bitmap, backing);
 							Menu_dim(backing);
+
+							// the cached previews were scaled for the old mode: load them again
+							for (int i=0; i<MENU_SLOT_COUNT; i++) {
+								if (previews[i]) SDL_FreeSurface(previews[i]);
+								previews[i] = NULL;
+								preview_tried[i] = 0;
+							}
 						}
 						dirty = 1;
 					}
