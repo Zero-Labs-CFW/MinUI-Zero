@@ -1285,11 +1285,15 @@ static SDL_Rect Picker_content(SDL_Surface* s) { // the opaque part: a full scre
 		uint32_t* row = (uint32_t*)((uint8_t*)s->pixels + y * s->pitch);
 		int x = 0;
 		while (x<left && !(row[x]&a)) x++; // only as far as the edge found so far
+		int opaque = x<left || (x<s->w && (row[x]&a)); // stopped on an opaque pixel
 		if (x<left) left = x;
 		x = s->w - 1;
 		while (x>=right && !(row[x]&a)) x--;
-		if (x>=right) right = x + 1;
-		if (right>left) { if (top<0) top = y; bottom = y + 1; }
+		if (x>=right) { right = x + 1; opaque = 1; }
+		if (!opaque && left<s->w && right>left) { // both scans stopped at the edges found so far: look between them
+			for (x=left; x<right && !opaque; x++) opaque = (row[x]&a)!=0;
+		}
+		if (opaque) { if (top<0) top = y; bottom = y + 1; }
 	}
 	if (top<0) return r; // all clear: keep the whole frame
 	return (SDL_Rect){left,top,right-left,bottom-top};
@@ -1629,6 +1633,10 @@ static void openDirectory(char* path, int auto_launch) {
 		// TODO: doesn't handle empty m3u files
 	}
 	
+	// nothing launched (a folder without a playable first disc, or a plain browse): a resume armed for it ends here
+	should_resume = 0;
+	resume_slot = -1;
+
 	int selected = 0;
 	int start = selected;
 	int end = 0;
@@ -2208,6 +2216,12 @@ int main (int argc, char *argv[]) {
 					}
 					dirty = 1;
 				}
+			}
+			else if (total>0 && resume_held_at && PAD_justReleased(BTN_RESUME) && picker.ready && picker.slot>=0
+					&& now-resume_held_at>=RESUME_HOLD_MS) { // held long enough, but a slow preview load hid the moment
+				resume_held_at = 0;
+				picker.open = 1;
+				dirty = 1;
 			}
 			else if (total>0 && resume_held_at && PAD_justReleased(BTN_RESUME)) {
 				resume_held_at = 0;
