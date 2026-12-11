@@ -1465,8 +1465,12 @@ static void Picker_draw(SDL_Surface* screen) {
 	Picker_drawNeighbor(screen, Picker_neighbor(picker.slot, 1), ox+pw+SCALE1(PICKER_GAP), cy, 1);
 
 	GFX_blitRect(ASSET_STATE_BG, screen, &(SDL_Rect){ox,oy,pw,ph});
-	SDL_Surface* label = Picker_label(picker.slot); // above the window: below it the footer can run into it
-	if (label) SDL_BlitSurface(label, NULL, screen, &(SDL_Rect){(screen->w-label->w)/2,oy-SCALE1(4)-label->h});
+	SDL_Surface* label = Picker_label(picker.slot); // under the window, kept clear of the footer pills
+	if (label) {
+		int ly = oy + ph + SCALE1(4);
+		int lmax = screen->h - SCALE1(PADDING + PILL_SIZE) - SCALE1(2) - label->h;
+		SDL_BlitSurface(label, NULL, screen, &(SDL_Rect){(screen->w-label->w)/2, MIN(ly, lmax)});
+	}
 	SDL_Rect box = {ox+(pw-bw)/2,oy+r,bw,bh};
 	if (preview) SDL_BlitSurface(preview, NULL, screen, &(SDL_Rect){box.x,box.y});
 	else {
