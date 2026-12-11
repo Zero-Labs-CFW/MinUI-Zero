@@ -436,6 +436,8 @@ static int simple_mode = 0;
 // pitch is the Brick Pro layout, 32 against 30 + 7). Set in
 // main after GFX_init, since MAIN_ROW_COUNT reads the device the platform detects there.
 static int menu_hints = 1;
+enum { PICKER_HOLD, PICKER_TAP, PICKER_OFF };
+static int picker_mode = PICKER_HOLD; // Settings > Save Picker: hold X, tap X, or no picker
 static int row_count = 6;
 static char slot_path[MAX_PATH];
 
@@ -1938,6 +1940,7 @@ int main (int argc, char *argv[]) {
 	SDL_Surface* screen = GFX_init(MODE_MAIN);
 	ui_screen = screen;
 	menu_hints = !flagExists(NO_HINTS_PATH);
+	picker_mode = flagExists(NO_PICKER_PATH) ? PICKER_OFF : flagExists(PICKER_TAP_PATH) ? PICKER_TAP : PICKER_HOLD;
 	row_count = MAIN_ROW_COUNT + !menu_hints;
 	UIMARK("gfx_init");
 	if (boot_timing) LOG_info("- graphics init: %lu\n", SDL_GetTicks() - main_begin);
@@ -2199,7 +2202,21 @@ int main (int argc, char *argv[]) {
 
 			// X resumes on release, so telling a hold from a tap costs a tap nothing. A press only
 			// counts when it started here, so one that began in the picker resumes nothing.
-			if (total>0 && can_resume && PAD_justPressed(BTN_RESUME)) resume_held_at = now ? now : 1;
+			// Settings > Save Picker: Off resumes on the press, Tap opens the picker on it (nothing saved: resumes)
+			if (total>0 && can_resume && PAD_justPressed(BTN_RESUME) && picker_mode!=PICKER_HOLD) {
+				if (picker_mode==PICKER_TAP) {
+					Picker_scan(top->entries->items[top->selected]);
+					if (picker.slot>=0) Picker_load(picker.slot, screen);
+				}
+				if (picker_mode==PICKER_TAP && picker.slot>=0) picker.open = 1;
+				else {
+					Picker_close();
+					should_resume = 1;
+					Entry_open(top->entries->items[top->selected]);
+				}
+				dirty = 1;
+			}
+			else if (total>0 && can_resume && PAD_justPressed(BTN_RESUME)) resume_held_at = now ? now : 1;
 			if (!can_resume) resume_held_at = 0;
 			if (resume_held_at && PAD_isPressed(BTN_RESUME)) {
 				uint32_t held = now - resume_held_at;
