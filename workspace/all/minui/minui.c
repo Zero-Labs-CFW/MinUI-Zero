@@ -1246,7 +1246,7 @@ static void readyResume(Entry* entry) {
 // SHARED_USERDATA_PATH (hidden while a <state>.txn marker says a multi-disc save is incomplete) and its
 // preview is .minui/<EMU>/<rom>.<N>.bmp, usually a raw core frame (a card that came from another firmware
 // can hold a full screen PNG under that name). Left/right to choose, A loads, B goes back. The neighbors
-// peek in from the sides, so there are no page dots and the ends do not wrap.
+// peek in from the sides, a row of dots shows how many states there are, and the ends do not wrap.
 // Opening has to feel instant: the shown preview loads while X is still on its way to a hold, the others
 // one per idle pass of the menu loop, and all of them stay scaled in memory until the picker closes.
 #define STATE_SLOT_COUNT 8 // minarch's MENU_SLOT_COUNT
@@ -1254,6 +1254,7 @@ static void readyResume(Entry* entry) {
 #define PICKER_PRELOAD_MS 100 // X held this long is probably not a tap: start on the shown preview
 #define PICKER_RADIUS 4 // the window matches minarch's in-game Save/Load preview
 #define PICKER_GAP 8 // between the window and its neighbors
+#define PICKER_DOTS_H 6 // the current slot's dot, ASSET_PAGE
 static struct {
 	int ready; // scanned for the selected game
 	int open;
@@ -1270,6 +1271,24 @@ static void Picker_close(void) {
 	}
 	memset(&picker, 0, sizeof(picker));
 }
+static SDL_Rect Picker_content(SDL_Surface* s) { // the opaque part: a full screen PNG from another firmware has clear bars around the game
+	SDL_Rect r = {0,0,s->w,s->h};
+	if (s->format->BytesPerPixel!=4 || !s->format->Amask) return r;
+	uint32_t a = s->format->Amask;
+	int top = -1, bottom = 0, left = s->w, right = 0;
+	for (int y=0; y<s->h; y++) {
+		uint32_t* row = (uint32_t*)((uint8_t*)s->pixels + y * s->pitch);
+		int x = 0;
+		while (x<left && !(row[x]&a)) x++; // only as far as the edge found so far
+		if (x<left) left = x;
+		x = s->w - 1;
+		while (x>=right && !(row[x]&a)) x--;
+		if (x>=right) right = x + 1;
+		if (right>left) { if (top<0) top = y; bottom = y + 1; }
+	}
+	if (top<0) return r; // all clear: keep the whole frame
+	return (SDL_Rect){left,top,right-left,bottom-top};
+}
 static void Picker_load(int slot, SDL_Surface* screen) {
 	if (picker.loaded[slot]) return;
 	picker.loaded[slot] = 1;
@@ -1284,13 +1303,14 @@ static void Picker_load(int slot, SDL_Surface* screen) {
 		src = tmp;
 	}
 	if (!src) return;
+	SDL_Rect c = Picker_content(src);
 
 	// Fit the frame into half the screen, keeping its shape. A frame at least twice as wide as it is tall
 	// (PS1 512x240, 640x240) is a double-width mode, so halve its aspect width.
-	int aw = src->w >= src->h*2 ? src->w/2 : src->w;
+	int aw = c.w >= c.h*2 ? c.w/2 : c.w;
 	int w = screen->w / 2;
-	int h = aw>0 ? w * src->h / aw : 0;
-	if (h>screen->h/2) { h = screen->h / 2; w = h * aw / src->h; }
+	int h = aw>0 ? w * c.h / aw : 0;
+	if (h>screen->h/2) { h = screen->h / 2; w = h * aw / c.h; }
 	SDL_Surface* dst = NULL;
 	if (w>0 && h>0) dst = SDL_CreateRGBSurface(0, w, h, src->format->BitsPerPixel,
 		src->format->Rmask, src->format->Gmask, src->format->Bmask, src->format->Amask);
@@ -1298,8 +1318,8 @@ static void Picker_load(int slot, SDL_Surface* screen) {
 		int bpp = src->format->BytesPerPixel;
 		for (int y=0; y<h; y++) {
 			uint8_t* d = (uint8_t*)dst->pixels + y * dst->pitch;
-			uint8_t* r = (uint8_t*)src->pixels + (y * src->h / h) * src->pitch;
-			for (int x=0; x<w; x++) memcpy(d + x*bpp, r + (x * src->w / w) * bpp, bpp);
+			uint8_t* r = (uint8_t*)src->pixels + (c.y + y * c.h / h) * src->pitch;
+			for (int x=0; x<w; x++) memcpy(d + x*bpp, r + (c.x + x * c.w / w) * bpp, bpp);
 		}
 		picker.previews[slot] = SDL_ConvertSurface(dst, screen->format, 0);
 		SDL_FreeSurface(dst);
@@ -1345,38 +1365,54 @@ static void Picker_scan(Entry* entry) { // find the game's states; picker.slot i
 	if (slot<0 || slot>=STATE_SLOT_COUNT || !picker.has[slot]) slot = Picker_neighbor(-1, 1);
 	picker.slot = slot;
 }
-static void Picker_drawNeighbor(SDL_Surface* screen, int slot, int x, int dir) { // x is the edge facing the window
+static void Picker_drawNeighbor(SDL_Surface* screen, int slot, int x, int cy, int dir) { // x is the edge facing the window, cy its preview's middle
 	if (slot<0 || !picker.loaded[slot]) return;
 	SDL_Surface* preview = picker.previews[slot];
 	if (!preview) { // a state without a preview still shows that it is there
 		int w = screen->w / 2;
-		SDL_FillRect(screen, &(SDL_Rect){dir>0?x:x-w,screen->h/4,w,screen->h/2}, RGB_DARK_GRAY);
+		SDL_FillRect(screen, &(SDL_Rect){dir>0?x:x-w,cy-screen->h/4,w,screen->h/2}, RGB_DARK_GRAY);
 		return;
 	}
-	SDL_Rect rect = {dir>0?x:x-preview->w,(screen->h-preview->h)/2};
+	SDL_Rect rect = {dir>0?x:x-preview->w,cy-preview->h/2};
 	SDL_BlitSurface(preview, NULL, screen, &rect); // leaves the part on screen in rect
-	// dim to 3/8 on the RGB565 screen: SDL_SetSurfaceColorMod took 25 ms here on the Miyoo, this takes 1
+	// dim to 5/8 on the RGB565 screen: SDL_SetSurfaceColorMod took 25 ms here on the Miyoo, this takes 1
 	for (int y=0; y<rect.h; y++) {
 		uint16_t* px = (uint16_t*)((uint8_t*)screen->pixels + (rect.y+y) * screen->pitch) + rect.x;
-		for (int i=0; i<rect.w; i++) px[i] = ((px[i]>>2) & 0x39e7) + ((px[i]>>3) & 0x18e3);
+		for (int i=0; i<rect.w; i++) px[i] = ((px[i]>>1) & 0x7bef) + ((px[i]>>3) & 0x18e3);
 	}
 }
 static void Picker_draw(SDL_Surface* screen) {
-	int hw = screen->w / 2;
-	int hh = screen->h / 2;
-	int pw = hw + SCALE1(PICKER_RADIUS)*2;
-	int ph = hh + SCALE1(PICKER_RADIUS)*2;
+	// the window hugs the preview, so its white edge has the game's shape and no black bars inside;
+	// below the preview is one dot per saved state, as in minarch's in-game Save/Load window
+	SDL_Surface* preview = picker.previews[picker.slot];
+	int saved = 0;
+	for (int i=0; i<STATE_SLOT_COUNT; i++) saved += picker.has[i];
+	int bw = preview ? preview->w : screen->w / 2;
+	int bh = preview ? preview->h : screen->h / 2;
+	int r = SCALE1(PICKER_RADIUS);
+	int pw = (MAX(bw, SCALE1(15*saved))) + r*2; // MAX has no outer parentheses
+	int ph = bh + SCALE1(PICKER_RADIUS*3 + PICKER_DOTS_H);
 	int ox = (screen->w - pw) / 2;
 	int oy = (screen->h - ph) / 2;
-	Picker_drawNeighbor(screen, Picker_neighbor(picker.slot, -1), ox-SCALE1(PICKER_GAP), -1);
-	Picker_drawNeighbor(screen, Picker_neighbor(picker.slot, 1), ox+pw+SCALE1(PICKER_GAP), 1);
+	int cy = oy + r + bh/2;
+	Picker_drawNeighbor(screen, Picker_neighbor(picker.slot, -1), ox-SCALE1(PICKER_GAP), cy, -1);
+	Picker_drawNeighbor(screen, Picker_neighbor(picker.slot, 1), ox+pw+SCALE1(PICKER_GAP), cy, 1);
 
 	GFX_blitRect(ASSET_STATE_BG, screen, &(SDL_Rect){ox,oy,pw,ph});
-	SDL_Rect box = {ox+SCALE1(PICKER_RADIUS),oy+SCALE1(PICKER_RADIUS),hw,hh};
-	SDL_FillRect(screen, &(SDL_Rect){box.x,box.y,hw,hh}, 0);
-	SDL_Surface* preview = picker.previews[picker.slot];
-	if (preview) SDL_BlitSurface(preview, NULL, screen, &(SDL_Rect){box.x+(hw-preview->w)/2,box.y+(hh-preview->h)/2});
-	else if (picker.loaded[picker.slot]) GFX_blitMessage(font.large, "No Preview", screen, &box);
+	SDL_Rect box = {ox+(pw-bw)/2,oy+r,bw,bh};
+	if (preview) SDL_BlitSurface(preview, NULL, screen, &(SDL_Rect){box.x,box.y});
+	else {
+		SDL_FillRect(screen, &box, 0);
+		if (picker.loaded[picker.slot]) GFX_blitMessage(font.large, "No Preview", screen, &box);
+	}
+	int dx = ox + (pw - SCALE1(15*saved)) / 2 + SCALE1(15-6)/2; // each dot centered in its 15 wide cell
+	int dy = box.y + bh + r;
+	for (int i=0, n=0; i<STATE_SLOT_COUNT; i++) {
+		if (!picker.has[i]) continue;
+		if (i==picker.slot) GFX_blitAsset(ASSET_PAGE, NULL, screen, &(SDL_Rect){dx+SCALE1(n*15),dy});
+		else GFX_blitAsset(ASSET_DOT, NULL, screen, &(SDL_Rect){dx+SCALE1(n*15+2),dy+SCALE1(2)});
+		n++;
+	}
 	GFX_blitButtonGroup((char*[]){ "B","BACK", "A","LOAD", NULL }, 1, screen, 1);
 }
 
