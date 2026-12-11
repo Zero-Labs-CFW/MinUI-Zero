@@ -2127,7 +2127,10 @@ int main (int argc, char *argv[]) {
 					Picker_scan(top->entries->items[top->selected]);
 					if (picker.slot>=0) Picker_load(picker.slot, screen);
 				}
-				else if (held>=RESUME_HOLD_MS) {
+				else if (held<RESUME_HOLD_MS) { // the neighbors next, one per frame, so they are there when it opens
+					if (picker.ready && picker.slot>=0) Picker_loadNext(screen);
+				}
+				else {
 					resume_held_at = 0;
 					if (picker.slot>=0) picker.open = 1;
 					else { // nothing to pick: resume as a tap would
