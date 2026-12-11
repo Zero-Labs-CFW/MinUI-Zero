@@ -1330,13 +1330,20 @@ static int Picker_neighbor(int slot, int dir) { // the next slot that has a stat
 	do slot += dir; while (slot>=0 && slot<STATE_SLOT_COUNT && !picker.has[slot]);
 	return slot>=0 && slot<STATE_SLOT_COUNT ? slot : -1;
 }
-static int Picker_loadNext(SDL_Surface* screen) { // one preview, nearest to the shown slot first; 1 when it is on screen
-	for (int d=0; d<STATE_SLOT_COUNT; d++) {
-		for (int dir=1; dir>=-1; dir-=2) {
+static int Picker_loadNext(SDL_Surface* screen) { // one preview: the shown slot and both neighbors, then the rest nearest
+	// first. 2 when the one loaded is on screen, 1 when it is not, 0 when all are loaded
+	int shown[3] = {picker.slot, Picker_neighbor(picker.slot, -1), Picker_neighbor(picker.slot, 1)};
+	for (int i=0; i<3; i++) {
+		if (shown[i]<0 || picker.loaded[shown[i]]) continue;
+		Picker_load(shown[i], screen);
+		return 2;
+	}
+	for (int d=2; d<STATE_SLOT_COUNT; d++) {
+		for (int dir=-1; dir<=1; dir+=2) {
 			int slot = picker.slot + d*dir;
 			if (slot<0 || slot>=STATE_SLOT_COUNT || !picker.has[slot] || picker.loaded[slot]) continue;
 			Picker_load(slot, screen);
-			return slot==picker.slot || slot==Picker_neighbor(picker.slot, dir);
+			return 1;
 		}
 	}
 	return 0;
@@ -1961,7 +1968,9 @@ int main (int argc, char *argv[]) {
 					dirty = 1;
 				}
 			}
-			else if (!dirty && Picker_loadNext(screen)) dirty = 1; // a press is drawn first, then the loading goes on
+			else if (!dirty) { // a press is drawn first, then the loading goes on: what is on screen in one go, the rest one per pass
+				while (Picker_loadNext(screen)==2) dirty = 1;
+			}
 		}
 		else if (show_version) {
 			if (PAD_justPressed(BTN_B) || PAD_tappedMenu(now)) {
