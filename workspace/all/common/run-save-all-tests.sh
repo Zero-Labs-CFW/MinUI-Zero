@@ -22,9 +22,10 @@ trap 'rm -rf "$OUT"' EXIT
 	awk '/^static void ConfigBuffer_append\(/,/^}/' "$SRC"
 	awk '/^typedef struct CfgLine \{/,/^\} CfgLine;/' "$SRC"
 	awk '/^static void Config_rewriteLines\(/,/^}/' "$SRC"
+	awk '/^static void Config_skipCollisions\(/,/^}/' "$SRC"
 } > "$OUT/save_all_extracted.h"
 
-for SYM in ButtonMapping Config_getValue ConfigBuffer ConfigBuffer_append CfgLine Config_rewriteLines; do
+for SYM in ButtonMapping Config_getValue ConfigBuffer ConfigBuffer_append CfgLine Config_rewriteLines Config_skipCollisions; do
 	grep -q "$SYM" "$OUT/save_all_extracted.h" || { echo "extraction missed $SYM"; exit 1; }
 done
 

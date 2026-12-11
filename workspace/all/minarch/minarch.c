@@ -2383,9 +2383,50 @@ static void Config_rewriteLines(const char* src, size_t len, const CfgLine* line
 		ConfigBuffer_append(out, "%s = %s\n", lines[k].key, lines[k].value);
 	}
 }
+// A shortcut pushed onto a button the target console plays with would fire in its games, or lose to
+// the control: leave that console's own line alone. Every `bind` line pushed is a shortcut (controls
+// are never pushed), so any other `bind` line in the target is one of its controls. A console never
+// saved has no control lines to check, and its controls default to the buttons of the same name, so
+// only MENU+ shortcuts go to it.
+static void Config_skipCollisions(const char* src, size_t len, CfgLine* lines, int count) {
+	for (int k=0; k<count; k++) {
+		if (!lines[k].value || strncmp(lines[k].key, "bind ", 5) || !strcmp(lines[k].value, "NONE")) continue;
+		int hit = 0;
+		if (!len) hit = strncmp(lines[k].value, "MENU+", 5)!=0;
+		const char* end = src + len;
+		for (const char* line = src; line < end && !hit; ) {
+			const char* next = memchr(line, '\n', end - line);
+			next = next ? next + 1 : end;
+			const char* eq = NULL;
+			for (const char* c = line; c + 3 <= next; c++) {
+				if (c[0]==' ' && c[1]=='=' && c[2]==' ') { eq = c; break; }
+			}
+			if (eq && eq - line > 5 && !strncmp(line, "bind ", 5)) {
+				int shortcut = 0; // a line for one of the pushed shortcuts is not a control
+				for (int j=0; j<count && !shortcut; j++) {
+					shortcut = strlen(lines[j].key)==(size_t)(eq - line) && !memcmp(line, lines[j].key, eq - line);
+				}
+				const char* v = eq + 3;
+				size_t vl = next - v;
+				while (vl && (v[vl-1]=='\n' || v[vl-1]=='\r')) vl--;
+				const char* colon = memchr(v, ':', vl); // a binding artifact, as Config_readControlsString ignores it
+				if (colon) vl = colon - v;
+				hit = !shortcut && strlen(lines[k].value)==vl && !memcmp(v, lines[k].value, vl);
+			}
+			line = next;
+		}
+		if (hit) {
+			LOG_info("not pushing %s = %s: the target console uses that button\n", lines[k].key, lines[k].value);
+			lines[k].value = NULL;
+		}
+	}
+}
 // Rewrite the lines in one cfg file and replace it atomically, so a failure leaves the old file
 // whole. A file that is not there is created, unless must_exist. Returns 0 on success.
-static int Config_pushFile(const char* path, const CfgLine* lines, int count, int must_exist) {
+static int Config_pushFile(const char* path, const CfgLine* pushed, int count, int must_exist) {
+	CfgLine lines[64];
+	if (count > (int)(sizeof(lines)/sizeof(lines[0]))) return -1;
+	memcpy(lines, pushed, count * sizeof(lines[0]));
 	char* src = NULL;
 	size_t size = 0;
 	struct stat st;
@@ -2402,6 +2443,7 @@ static int Config_pushFile(const char* path, const CfgLine* lines, int count, in
 		LOG_error("Error reading config: %s (%s)\n", path, strerror(errno));
 		return -1;
 	}
+	Config_skipCollisions(src ? src : "", src ? size : 0, lines, count);
 	ConfigBuffer contents = {};
 	Config_rewriteLines(src ? src : "", size, lines, count, &contents);
 	free(src);
