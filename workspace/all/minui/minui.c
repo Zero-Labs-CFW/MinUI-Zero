@@ -1337,37 +1337,49 @@ static void Picker_step(int dir, SDL_Surface* screen) { // to the next slot that
 	picker.slot = slot;
 	Picker_loadPreview(screen);
 }
-static void Picker_draw(SDL_Surface* screen) {
-	if (picker.slot==PICKER_CANCEL) { // no window: nothing would load
-		GFX_blitMessage(font.large, "Back", screen, &(SDL_Rect){0,0,screen->w,screen->h});
-		GFX_blitButtonGroup((char*[]){ "X", "RELEASE TO GO BACK", NULL }, 0, screen, 1);
-		return;
+static void Picker_ring(SDL_Surface* screen, int x, int y, int fg, int bg) { // the Back dot: ASSET_PAGE sized and hollow
+	int d = SCALE1(6);
+	float outer = d / 2.0f;
+	float inner = outer - SCALE1(1);
+	for (int py=0; py<d; py++) {
+		for (int px=0; px<d; px++) {
+			float r = sqrtf((px+0.5f-outer)*(px+0.5f-outer) + (py+0.5f-outer)*(py+0.5f-outer));
+			float a = fminf(outer-r, r-inner) + 0.5f;
+			if (a<=0) continue;
+			if (a>1) a = 1;
+			int c = bg + (fg-bg) * a;
+			SDL_FillRect(screen, &(SDL_Rect){x+px,y+py,1,1}, SDL_MapRGB(screen->format, c,c,c));
+		}
 	}
+}
+static void Picker_draw(SDL_Surface* screen) {
+	int back = picker.slot==PICKER_CANCEL;
 	int hw = Picker_maxWidth(screen);
 	int hh = Picker_maxHeight(screen);
 	int pw = hw + SCALE1(PICKER_RADIUS*2);
 	int ph = hh + SCALE1(PICKER_RADIUS*3 + PICKER_PAGINATION);
 	int ox = (screen->w - pw) / 2;
 	int oy = (screen->h - ph) / 2;
-	GFX_blitRect(ASSET_STATE_BG, screen, &(SDL_Rect){ox,oy,pw,ph});
+	if (!back) GFX_blitRect(ASSET_STATE_BG, screen, &(SDL_Rect){ox,oy,pw,ph}); // no window on Back: nothing would load
 	ox += SCALE1(PICKER_RADIUS);
 	oy += SCALE1(PICKER_RADIUS);
 	SDL_Rect preview_rect = {ox,oy,hw,hh};
-	SDL_FillRect(screen, &preview_rect, 0);
+	if (!back) SDL_FillRect(screen, &preview_rect, 0);
 	if (picker.preview) SDL_BlitSurface(picker.preview, NULL, screen, &(SDL_Rect){ox+(hw-picker.preview->w)/2,oy+(hh-picker.preview->h)/2});
-	else GFX_blitMessage(font.large, "No Preview", screen, &preview_rect);
-	// one dot per saved state: left and right only stop on those, so an empty slot gets no dot
-	int saved = 0;
-	for (int i=0; i<STATE_SLOT_COUNT; i++) saved += picker.has[i];
-	ox += (hw - SCALE1(15*saved)) / 2;
+	else GFX_blitMessage(font.large, back ? "Back" : "No Preview", screen, &preview_rect);
+	// one dot per saved state, then a hollow one for Back: left and right only stop on those
+	int stops = 1;
+	for (int i=0; i<STATE_SLOT_COUNT; i++) stops += picker.has[i];
+	ox += (hw - SCALE1(15*stops)) / 2;
 	oy += hh + SCALE1(PICKER_RADIUS);
-	for (int i=0, n=0; i<STATE_SLOT_COUNT; i++) {
+	for (int i=0; i<STATE_SLOT_COUNT; i++) {
 		if (!picker.has[i]) continue;
-		if (i==picker.slot) GFX_blitAsset(ASSET_PAGE, NULL, screen, &(SDL_Rect){ox+SCALE1(n*15),oy});
-		else GFX_blitAsset(ASSET_DOT, NULL, screen, &(SDL_Rect){ox+SCALE1(n*15)+4,oy+SCALE1(2)});
-		n++;
+		if (i==picker.slot) GFX_blitAsset(ASSET_PAGE, NULL, screen, &(SDL_Rect){ox,oy});
+		else GFX_blitAsset(ASSET_DOT, NULL, screen, &(SDL_Rect){ox+4,oy+SCALE1(2)});
+		ox += SCALE1(15);
 	}
-	GFX_blitButtonGroup((char*[]){ "X", "RELEASE TO LOAD", NULL }, 0, screen, 1);
+	Picker_ring(screen, ox, oy, back ? 0xff : 0x7f, back ? 0x00 : 0xff);
+	GFX_blitButtonGroup((char*[]){ "X", back ? "RELEASE TO GO BACK" : "RELEASE TO LOAD", NULL }, 0, screen, 1);
 }
 
 static void saveLast(char* path);
