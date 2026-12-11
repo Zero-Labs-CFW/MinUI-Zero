@@ -907,7 +907,7 @@ pull_plan(){ # <base url> <plan> <status label> : stage every planned file
 		k=1; ktry=0
 		while :; do
 			bu="$1/_dsync_bundle.tar"; [ "$k" -gt 1 ] && bu="$1/_dsync_bundle.tar.$k"
-			ktry=$((ktry+1)); kpart=0
+			ktry=$((ktry+1)); [ "$ktry" = 1 ] && kpart=0   # a retry keeps knowing the chunk exists
 			if [ "$BSTREAM" = 1 ]; then
 				hget_x "$bdl" "$bu" "$RXF"; hrc=$?
 				[ "$hrc" = 3 ] && { stop_ui; dbg "pull: stopped by user during bundle $k"; return 2; }
