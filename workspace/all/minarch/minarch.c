@@ -6601,7 +6601,7 @@ static void Menu_loop(void) {
 				int pw = hw + SCALE1(WINDOW_RADIUS*2);
 				int ph = hh + SCALE1(WINDOW_RADIUS*2 + PAGINATION_HEIGHT + WINDOW_RADIUS);
 				ox = DEVICE_WIDTH - pw - SCALE1(PADDING);
-				oy = (DEVICE_HEIGHT - ph) / 2;
+				oy = (DEVICE_HEIGHT - ph - SCALE1(4) - TTF_FontHeight(font.small)) / 2; // centered with the age line under it, shown or not
 				
 				// window
 				GFX_blitRect(ASSET_STATE_BG, screen, &(SDL_Rect){ox,oy,pw,ph});
