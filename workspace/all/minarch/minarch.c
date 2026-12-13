@@ -6260,20 +6260,11 @@ static void Menu_dim(SDL_Surface* dst) {
 		for (int x = 0; x < dst->w; x++)
 			d[x] = (d[x] >> 1) & 0x7BEF; // halve R,G,B in place (565)
 }
-static void Menu_scale(SDL_Surface* src, SDL_Surface* dst) {
-	// LOG_info("Menu_scale src: %ix%i dst: %ix%i\n", src->w,src->h,dst->w,dst->h);
-	
-	uint16_t* s = src->pixels;
-	uint16_t* d = dst->pixels;
-	
-	int sw = src->w;
-	int sh = src->h;
-	int sp = src->pitch / FIXED_BPP;
-	
-	int dw = dst->w;
-	int dh = dst->h;
-	int dp = dst->pitch / FIXED_BPP;
-	
+// Where the game lands in a dw x dh surface in the current scaling mode: the same pixels the live game
+// occupies, halved for the Save/Load preview. *sw and *sh start as the source size; some modes crop them.
+static SDL_Rect Menu_scaleRect(int dw, int dh, int* sw_io, int* sh_io) {
+	int sw = *sw_io;
+	int sh = *sh_io;
 	int rx = 0;
 	int ry = 0;
 	int rw = dw;
@@ -6371,6 +6362,25 @@ static void Menu_scale(SDL_Surface* src, SDL_Surface* dst) {
 		rh = renderer.dst_h * dh / DEVICE_HEIGHT;
 	}
 #endif
+	*sw_io = sw;
+	*sh_io = sh;
+	return (SDL_Rect){rx,ry,rw,rh};
+}
+static void Menu_scale(SDL_Surface* src, SDL_Surface* dst, SDL_Rect* out) {
+	uint16_t* s = src->pixels;
+	uint16_t* d = dst->pixels;
+
+	int sw = src->w;
+	int sh = src->h;
+	int sp = src->pitch / FIXED_BPP;
+
+	int dw = dst->w;
+	int dh = dst->h;
+	int dp = dst->pitch / FIXED_BPP;
+
+	SDL_Rect r = Menu_scaleRect(dw, dh, &sw, &sh);
+	int rx = r.x, ry = r.y, rw = r.w, rh = r.h;
+	if (out) *out = r;
 	// The menu backdrop rect is computed as upstream does unless the effect path above
 	// already supplied a final-resolution rect.
 	// It must land on renderer.dst_x/dst_y at src*scale: the same pixels the live game occupies.
@@ -6428,7 +6438,19 @@ static void Menu_loadPreview(int slot, SDL_Surface** previews, int* tried) { // 
 	SDL_Surface* preview = raw_preview ? SDL_CreateRGBSurface(SDL_SWSURFACE,DEVICE_WIDTH/2,DEVICE_HEIGHT/2,FIXED_DEPTH,RGBA_MASK_565) : NULL;
 	if (preview) {
 		SDL_FillRect(preview, NULL, 0);
-		Menu_scale(raw_preview, preview);
+		SDL_Rect game;
+		Menu_scale(raw_preview, preview, &game);
+		// hug the game: keep only its rect, so the window takes the game's shape with no black bars inside
+		SDL_Rect clip = {0,0,preview->w,preview->h};
+		SDL_Rect fit;
+		if (SDL_IntersectRect(&game, &clip, &fit) && (fit.w<preview->w || fit.h<preview->h)) {
+			SDL_Surface* hug = SDL_CreateRGBSurface(SDL_SWSURFACE,fit.w,fit.h,FIXED_DEPTH,RGBA_MASK_565);
+			if (hug) {
+				SDL_BlitSurface(preview, &fit, hug, NULL);
+				SDL_FreeSurface(preview);
+				preview = hug;
+			}
+		}
 		previews[slot] = preview;
 	}
 	else LOG_error("Unable to load state preview: %s (%s)\n", bmp_path, SDL_GetError());
@@ -6635,7 +6657,7 @@ static void Menu_loop(void) {
 	// LOG_info("Menu_loop:menu.bitmap %ix%i\n", menu.bitmap->w,menu.bitmap->h);
 	
 	SDL_Surface* backing = SDL_CreateRGBSurface(SDL_SWSURFACE,DEVICE_WIDTH,DEVICE_HEIGHT,FIXED_DEPTH,RGBA_MASK_565); 
-	Menu_scale(menu.bitmap, backing);
+	Menu_scale(menu.bitmap, backing, NULL);
 	Menu_dim(backing); // the dim IS the backdrop; see Menu_dim for why the overlay blit is gone
 	
 	int restore_w = screen->w;
@@ -6813,7 +6835,7 @@ static void Menu_loop(void) {
 							screen = GFX_resize(DEVICE_WIDTH,DEVICE_HEIGHT,DEVICE_PITCH);
 						
 							SDL_FillRect(backing, NULL, 0);
-							Menu_scale(menu.bitmap, backing);
+							Menu_scale(menu.bitmap, backing, NULL);
 							Menu_dim(backing);
 
 							// the cached previews were scaled for the old mode: load them again
@@ -6959,48 +6981,56 @@ static void Menu_loop(void) {
 				// unscaled
 				int hw = DEVICE_WIDTH / 2;
 				int hh = DEVICE_HEIGHT / 2;
-				int pw = hw + SCALE1(WINDOW_RADIUS*2);
-				int ph = hh + SCALE1(WINDOW_RADIUS*2 + PAGINATION_HEIGHT + WINDOW_RADIUS);
-				ox = DEVICE_WIDTH - pw - SCALE1(PADDING);
-				oy = (DEVICE_HEIGHT - ph - SCALE1(4) - TTF_FontHeight(font.small)) / 2; // centered with the age line under it, shown or not
-				
+				int r = SCALE1(WINDOW_RADIUS);
+				int dots = SCALE1(15*MENU_SLOT_COUNT);
+				// the window hugs the preview, like the launcher's Quick Load Menu; a slot without one
+				// takes the game's shape in the current scaling mode
+				SDL_Surface* preview = menu.preview_exists ? previews[menu.slot] : NULL;
+				int bw, bh;
+				if (preview) { bw = preview->w; bh = preview->h; }
+				else {
+					int sw = renderer.true_w, sh = renderer.true_h;
+					SDL_Rect game = Menu_scaleRect(hw, hh, &sw, &sh);
+					bw = game.w>0 && game.w<=hw ? game.w : hw;
+					bh = game.h>0 && game.h<=hh ? game.h : hh;
+				}
+				int pw = (MAX(bw, dots)) + r*2; // MAX has no outer parentheses
+				int ph = bh + SCALE1(WINDOW_RADIUS*2 + PAGINATION_HEIGHT + WINDOW_RADIUS);
+				// centered where the full size window sat, and with the age line under it, shown or not
+				ox = DEVICE_WIDTH - SCALE1(PADDING) - (hw + r*2)/2 - pw/2;
+				oy = (DEVICE_HEIGHT - ph - SCALE1(4) - TTF_FontHeight(font.small)) / 2;
+
 				// window
 				GFX_blitRect(ASSET_STATE_BG, screen, &(SDL_Rect){ox,oy,pw,ph});
-				ox += SCALE1(WINDOW_RADIUS);
-				oy += SCALE1(WINDOW_RADIUS);
-				
-				int preview_ready = 0;
-				if (menu.preview_exists && previews[menu.slot]) { // has save, has preview
-					SDL_BlitSurface(previews[menu.slot], NULL, screen, &(SDL_Rect){ox,oy});
-					preview_ready = 1;
+				SDL_Rect box = {ox+(pw-bw)/2, oy+r, bw, bh};
+				if (preview) SDL_BlitSurface(preview, NULL, screen, &(SDL_Rect){box.x,box.y});
+				else {
+					SDL_FillRect(screen, &box, 0);
+					if (menu.save_exists) GFX_blitMessage(font.large, "No Preview", screen, &box);
+					else GFX_blitMessage(font.large, "Empty Slot", screen, &box);
 				}
-				if (!preview_ready) {
-					SDL_Rect preview_rect = {ox,oy,hw,hh};
-					SDL_FillRect(screen, &preview_rect, 0);
-					if (menu.save_exists) GFX_blitMessage(font.large, "No Preview", screen, &preview_rect);
-					else GFX_blitMessage(font.large, "Empty Slot", screen, &preview_rect);
-				}
-				
+
 				// how long ago this slot was saved, under the window as in the launcher's Quick Load Menu,
 				// kept clear of the button hints
 				char age[32];
 				if (menu.save_mtime && formatAge(menu.save_mtime, time(NULL), age, sizeof(age))) {
 					SDL_Surface* label = TTF_RenderUTF8_Blended(font.small, age, COLOR_WHITE);
 					if (label) {
-						int ly = oy - SCALE1(WINDOW_RADIUS) + ph + SCALE1(4);
+						int ly = oy + ph + SCALE1(4);
 						int lmax = screen->h - SCALE1(PADDING + PILL_SIZE) - SCALE1(2) - label->h;
-						SDL_BlitSurface(label, NULL, screen, &(SDL_Rect){ox - SCALE1(WINDOW_RADIUS) + (pw-label->w)/2, MIN(ly, lmax)});
+						SDL_BlitSurface(label, NULL, screen, &(SDL_Rect){ox + (pw-label->w)/2, MIN(ly, lmax)});
 						SDL_FreeSurface(label);
 					}
 				}
 
 				// pagination
-				ox += (pw-SCALE1(15*MENU_SLOT_COUNT))/2;
-				oy += hh+SCALE1(WINDOW_RADIUS);
+				int px = ox + r + (pw - dots)/2;
+				int py = box.y + bh + r;
 				for (int i=0; i<MENU_SLOT_COUNT; i++) {
-					if (i==menu.slot)GFX_blitAsset(ASSET_PAGE, NULL, screen, &(SDL_Rect){ox+SCALE1(i*15),oy});
-					else GFX_blitAsset(ASSET_DOT, NULL, screen, &(SDL_Rect){ox+SCALE1(i*15)+4,oy+SCALE1(2)});
+					if (i==menu.slot)GFX_blitAsset(ASSET_PAGE, NULL, screen, &(SDL_Rect){px+SCALE1(i*15),py});
+					else GFX_blitAsset(ASSET_DOT, NULL, screen, &(SDL_Rect){px+SCALE1(i*15)+4,py+SCALE1(2)});
 				}
+			}
 			}
 
 			GFX_flip(screen);
