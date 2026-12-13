@@ -1258,7 +1258,6 @@ static void readyResume(Entry* entry) {
 #define PICKER_RADIUS 4 // the window matches minarch's in-game Save/Load preview
 #define PICKER_GAP 8 // between the window and its neighbors
 #define PICKER_DOTS_H 6 // the current slot's dot, ASSET_PAGE
-#define PICKER_CLOCK_SET 1704067200 // 2024-01-01: a clock or state time before this was never set (an original Miyoo Mini has no RTC, a backup cell can die)
 static struct {
 	int ready; // scanned for the selected game
 	int open;
@@ -1419,31 +1418,8 @@ static void Picker_drawNeighbor(SDL_Surface* screen, int slot, int x, int cy, in
 }
 static SDL_Surface* Picker_label(int slot) { // how long ago the state was saved; NULL when the clock cannot say
 	if (picker.labels[slot] || !picker.mtime[slot]) return picker.labels[slot];
-	time_t now = time(NULL);
-	time_t t = picker.mtime[slot];
-	if (now<PICKER_CLOCK_SET || t<PICKER_CLOCK_SET || t>now+60) { picker.mtime[slot] = 0; return NULL; }
-
-	struct tm then, today;
-	localtime_r(&t, &then);
-	localtime_r(&now, &today);
-	struct tm a = then, b = today; // calendar days apart, counted between midnights
-	a.tm_hour = a.tm_min = a.tm_sec = 0; a.tm_isdst = -1;
-	b.tm_hour = b.tm_min = b.tm_sec = 0; b.tm_isdst = -1;
-	long days = (long)((difftime(mktime(&b), mktime(&a)) + 43200) / 86400);
-	long age = (long)(now - t);
-
 	char text[32];
-	if (age<60) snprintf(text, sizeof(text), "Just now");
-	else if (age<3600) snprintf(text, sizeof(text), "%ld min ago", age/60);
-	else if (days==0 || age<6*3600) snprintf(text, sizeof(text), "%ld hr ago", age/3600);
-	else if (days==1) snprintf(text, sizeof(text), "Yesterday");
-	else if (days<7) snprintf(text, sizeof(text), "%ld days ago", days);
-	else {
-		char month[8];
-		strftime(month, sizeof(month), "%b", &then);
-		if (then.tm_year==today.tm_year) snprintf(text, sizeof(text), "%s %d", month, then.tm_mday);
-		else snprintf(text, sizeof(text), "%s %d, %d", month, then.tm_mday, then.tm_year+1900);
-	}
+	if (!formatAge(picker.mtime[slot], time(NULL), text, sizeof(text))) { picker.mtime[slot] = 0; return NULL; }
 	picker.labels[slot] = TTF_RenderUTF8_Blended(font.small, text, COLOR_WHITE);
 	if (!picker.labels[slot]) picker.mtime[slot] = 0;
 	return picker.labels[slot];

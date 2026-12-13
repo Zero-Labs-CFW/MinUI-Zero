@@ -2,6 +2,8 @@
 #define UTILS_H
 
 #include <stdint.h>
+#include <stddef.h>
+#include <time.h>
 
 int prefixMatch(char* pre, char* str);
 int suffixMatch(char* suf, char* str);
@@ -18,6 +20,7 @@ void trimTrailingNewlines(char* line);
 void trimSortingMeta(char** str);
 
 int exists(char* path);
+int formatAge(time_t t, time_t now, char* out, size_t size); // "2 hr ago", "Yesterday", "Mar 4"; 0 when the clock cannot say
 int flagExists(char* base); // true if <base> or <base>.txt exists (card-root flag, either form)
 void touch(char* path);
 void putFile(char* path, char* contents);
