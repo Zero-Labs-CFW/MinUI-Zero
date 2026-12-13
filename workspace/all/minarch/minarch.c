@@ -908,24 +908,8 @@ static int Crash_writeAll(int fd, const void* data, size_t size) {
 	return 0;
 }
 
-// Async-signal-safe teardown for an orderly kill: release the audio device, restore the clock,
-// then die with the default disposition so the exit status still reads as signalled.
-static void Term_handler(int sig) {
-	signal(SIGTERM, SIG_DFL); signal(SIGINT, SIG_DFL); // no recursion
-	PLAT_resetAudio();
-	PLAT_emergencyRestoreCPUVolt();
-	raise(sig);
-}
-
-static void Crash_handler(int sig) {
-	signal(SIGSEGV, SIG_DFL); signal(SIGBUS, SIG_DFL); signal(SIGILL, SIG_DFL);
-	signal(SIGFPE, SIG_DFL); signal(SIGABRT, SIG_DFL); // no recursion
-	// Release the audio device FIRST. On SigmaStar, MI_AO_SetPubAttr cannot reconfigure a codec
-	// that is still enabled, and libmi_ao tracks enablement PER PROCESS — so a process that dies
-	// without disabling leaves the device wedged with NO userspace way back. Every game launched
-	// afterwards is silent until reboot (MEASURED across a reboot, 5 systems). Dying is the one
-	// moment we must not skip this.
-	PLAT_resetAudio();
+// Emergency-write SRAM/RTC from a signal handler. Async-signal-safe: raw syscalls only.
+static void Crash_saveNow(const char* msg, size_t msg_len) {
 #ifdef ZERO_FRONTEND_THREADING_V2
 	// Codex #4: only the thread that OWNS core execution may emergency-save. At depth-2 a
 	// MAIN-side fault (present path) can fire while CORE is mid-mutation of emulated memory —
@@ -940,15 +924,12 @@ static void Crash_handler(int sig) {
 		                >= atomic_load_explicit(&zero_ftv2.fr.svc_requested, memory_order_relaxed);
 		if (zero_ftv2_inited && zero_ftv2_depth2 && zero_ftv2_running
 		 && fc_current_phase() == FCP_NONE && !ring_idle) {
-		static const char skip[] = "minarch: fatal signal on non-core thread — skipping emergency save (torn-write guard)\n";
+		static const char skip[] = "minarch: signal on non-core thread — skipping emergency save (torn-write guard)\n";
 		write(STDERR_FILENO, skip, sizeof(skip)-1);
-		PLAT_emergencyRestoreCPUVolt();
-		raise(sig);
 		return;
 	}
 #endif
-	static const char msg[] = "minarch: fatal signal — emergency-saving SRAM/RTC\n";
-	write(STDERR_FILENO, msg, sizeof(msg)-1);
+	write(STDERR_FILENO, msg, msg_len);
 	int renamed = 0;
 	for (int i=0; i<2; i++) {
 		if (!crash_save[i].data || !crash_save[i].size) continue;
@@ -961,6 +942,31 @@ static void Crash_handler(int sig) {
 		else unlink(crash_save[i].tmp);
 	}
 	if (renamed && crash_save_dir_fd >= 0) fsync(crash_save_dir_fd);
+}
+
+// An orderly kill (SIGTERM/SIGINT from a script or killall): save SRAM/RTC like a crash does,
+// since the game never reaches its normal quit path, then release audio, restore the clock,
+// and die with the default disposition so the exit status still reads as signalled.
+static void Term_handler(int sig) {
+	signal(SIGTERM, SIG_DFL); signal(SIGINT, SIG_DFL); // no recursion
+	PLAT_resetAudio();
+	static const char msg[] = "minarch: terminated — saving SRAM/RTC\n";
+	Crash_saveNow(msg, sizeof(msg)-1);
+	PLAT_emergencyRestoreCPUVolt();
+	raise(sig);
+}
+
+static void Crash_handler(int sig) {
+	signal(SIGSEGV, SIG_DFL); signal(SIGBUS, SIG_DFL); signal(SIGILL, SIG_DFL);
+	signal(SIGFPE, SIG_DFL); signal(SIGABRT, SIG_DFL); // no recursion
+	// Release the audio device FIRST. On SigmaStar, MI_AO_SetPubAttr cannot reconfigure a codec
+	// that is still enabled, and libmi_ao tracks enablement PER PROCESS — so a process that dies
+	// without disabling leaves the device wedged with NO userspace way back. Every game launched
+	// afterwards is silent until reboot (MEASURED across a reboot, 5 systems). Dying is the one
+	// moment we must not skip this.
+	PLAT_resetAudio();
+	static const char msg[] = "minarch: fatal signal — emergency-saving SRAM/RTC\n";
+	Crash_saveNow(msg, sizeof(msg)-1);
 	// voltage authority: restore stock volts before dying. MUST be the lock-free emergency
 	// variant — the normal restore takes uv_lock, which the hold thread owns ~20% of the
 	// time; a mutex here could deadlock the dying process into a frozen zombie (audit fix).
