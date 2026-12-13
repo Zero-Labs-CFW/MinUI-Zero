@@ -1,0 +1,106 @@
+commit 1e0fe9f734dcb2e3bea037f483045b30737c37c8
+Author: Duong Pham <66514538+duonqfs@users.noreply.github.com>
+Date:   Tue Aug 18 18:13:17 2026 +0700
+
+    libretro: add selectable system-clock RTC source (#286)
+
+diff --git a/gba_memory.c b/gba_memory.c
+index 9f9e9c0..c6a0784 100644
+--- a/gba_memory.c
++++ b/gba_memory.c
+@@ -1300,6 +1300,15 @@ s32 rtc_bit_count;
+  * rate, which would rewind the in-game clock every few minutes.
+  * frame_counter wraps after ~2.27 years of continuous emulation. */
+ static s64 rtc_base_time = 0;
++static rtc_time_source_type rtc_time_source = RTC_TIME_SOURCE_DETERMINISTIC;
++
++void rtc_set_time_source(rtc_time_source_type source)
++{
++  if (source != RTC_TIME_SOURCE_SYSTEM)
++    source = RTC_TIME_SOURCE_DETERMINISTIC;
++
++  rtc_time_source = source;
++}
+ 
+ /* Cycles per frame at the native rate; same divisor at the 60FPS
+  * overclock since GBC_BASE_RATE scales correspondingly. */
+@@ -1315,6 +1324,9 @@ static void rtc_init_base_time(void)
+ 
+ static time_t rtc_current_time(void)
+ {
++  if (rtc_time_source == RTC_TIME_SOURCE_SYSTEM)
++    return time(NULL);
++
+   return (time_t)(rtc_base_time +
+                   (s64)((double)frame_counter * GBA_FRAME_SECONDS));
+ }
+diff --git a/gba_memory.h b/gba_memory.h
+index 50472a3..259a2e8 100644
+--- a/gba_memory.h
++++ b/gba_memory.h
+@@ -26,6 +26,12 @@
+ #define FEAT_DISABLE      0
+ #define FEAT_ENABLE       1
+ 
++typedef enum rtc_time_source_type
++{
++  RTC_TIME_SOURCE_DETERMINISTIC = 0,
++  RTC_TIME_SOURCE_SYSTEM
++} rtc_time_source_type;
++
+ #define DMA_CHAN_CNT   4
+ 
+ #define DMA_START_IMMEDIATELY         0
+@@ -252,6 +258,7 @@ u32 load_gamepak(const struct retro_game_info* info, const char *name,
+ s32 load_bios(char *name);
+ void init_memory(void);
+ void init_gamepak_buffer(void);
++void rtc_set_time_source(rtc_time_source_type source);
+ bool gamepak_must_swap(void);
+ void memory_term(void);
+ u8 *load_gamepak_page(u32 physical_index);
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index 46e958a..03ed282 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -944,6 +944,18 @@ static void check_variables(bool started_from_load)
+    dynarec_enable = 0;
+ #endif
+ 
++   var.key = "gpsp_rtc_time_source";
++   var.value = NULL;
++   {
++      rtc_time_source_type source = RTC_TIME_SOURCE_DETERMINISTIC;
++
++      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value &&
++          !strcmp(var.value, "system"))
++         source = RTC_TIME_SOURCE_SYSTEM;
++
++      rtc_set_time_source(source);
++   }
++
+    if (started_from_load) {
+      var.key                = "gpsp_bios";
+      var.value              = 0;
+diff --git a/libretro/libretro_core_options.h b/libretro/libretro_core_options.h
+index 7502ca3..0998898 100644
+--- a/libretro/libretro_core_options.h
++++ b/libretro/libretro_core_options.h
+@@ -112,6 +112,17 @@ struct retro_core_option_definition option_defs_us[] = {
+       },
+       "auto"
+    },
++   {
++      "gpsp_rtc_time_source",
++      "RTC Time Source",
++      "Selects the clock used by RTC-enabled cartridges. Deterministic advances with emulated frames and is preserved in save states. System Clock follows the host clock, including time elapsed while content is not running.",
++      {
++         { "deterministic", "Deterministic" },
++         { "system",        "System Clock" },
++         { NULL, NULL },
++      },
++      "deterministic"
++   },
+    {
+       "gpsp_serial",
+       "Link Cable Connectivity",
