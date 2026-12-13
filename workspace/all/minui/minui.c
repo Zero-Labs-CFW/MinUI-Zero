@@ -1437,7 +1437,7 @@ static void Picker_draw(SDL_Surface* screen) {
 	int pw = (MAX(bw, SCALE1(15*saved))) + r*2; // MAX has no outer parentheses
 	int ph = bh + SCALE1(PICKER_RADIUS*3 + PICKER_DOTS_H);
 	int ox = (screen->w - pw) / 2;
-	int oy = (screen->h - ph) / 2;
+	int oy = (screen->h - ph - SCALE1(4) - TTF_FontHeight(font.small)) / 2; // centered with the age line under it, shown or not
 	int cy = oy + r + bh/2;
 	Picker_drawNeighbor(screen, Picker_neighbor(picker.slot, -1), ox-SCALE1(PICKER_GAP), cy, -1);
 	Picker_drawNeighbor(screen, Picker_neighbor(picker.slot, 1), ox+pw+SCALE1(PICKER_GAP), cy, 1);
