@@ -212,7 +212,7 @@ while :; do
 	set -- "$@" tools "Tools" "Shown|Hidden" "$TOOLS" "Hidden: SELECT + START at the main menu\nstill opens Tools."
 	# Quick Load Menu: how X opens the menu of save states in a game list (Dan, 2026-12-11: a row teaches people it exists)
 	if has_flag "$NO_PICKER"; then PICK=Off; elif has_flag "$PICKER_TAP"; then PICK=Tap; else PICK=Hold; fi
-	set -- "$@" picker "Quick Load Menu" "Hold|Tap|Off" "$PICK" "Hold: Tap X to resume. Hold X to choose a save.\nTap: X opens the menu. Choose a save to load.\nOff: X only resumes the last save."
+	set -- "$@" picker "Quick Load Menu" "Hold|Tap|Off" "$PICK" "Hold: Tap X to resume. Hold X to choose a save.\nTap: X opens the menu. Choose a save to load.\nOff: no menu. X just resumes your last save."
 	set -- "$@" hints "Menu Hints" "On|Off" "$(flag_off "$NO_HINTS")" "On: button hints under each list.\nOff: hidden, and lists show one more row."
 	# deep sleep exists on TrimUI and Anbernic; the Miyoo cannot (its bin/suspend is the faux sleep). On h700 only
 	# the boards that carry the sleep flag (bin/board; PLAT_supportsDeepSleep reads the same table) suspend.
