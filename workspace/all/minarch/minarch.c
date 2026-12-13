@@ -5018,6 +5018,7 @@ static struct {
 	char bmp_path[MAX_PATH];
 	char txt_path[MAX_PATH];
 	char txn_path[MAX_PATH+8];
+	time_t save_mtime; // when the shown slot was saved, 0 for none
 	int disc;
 	int total_discs;
 	int slot;
@@ -6458,6 +6459,8 @@ static void Menu_updateState(void) {
 	snprintf(menu.txn_path, sizeof(menu.txn_path), "%s.txn", save_path);
 	
 	menu.save_exists = exists(save_path) && !exists(menu.txn_path);
+	struct stat st;
+	menu.save_mtime = menu.save_exists && stat(save_path, &st)==0 ? st.st_mtime : 0;
 	menu.preview_exists = menu.save_exists && exists(menu.bmp_path);
 
 	// LOG_info("save_path: %s (%i)\n", save_path, menu.save_exists);
@@ -6978,6 +6981,19 @@ static void Menu_loop(void) {
 					else GFX_blitMessage(font.large, "Empty Slot", screen, &preview_rect);
 				}
 				
+				// how long ago this slot was saved, under the window as in the launcher's Quick Load Menu,
+				// kept clear of the button hints
+				char age[32];
+				if (menu.save_mtime && formatAge(menu.save_mtime, time(NULL), age, sizeof(age))) {
+					SDL_Surface* label = TTF_RenderUTF8_Blended(font.small, age, COLOR_WHITE);
+					if (label) {
+						int ly = oy - SCALE1(WINDOW_RADIUS) + ph + SCALE1(4);
+						int lmax = screen->h - SCALE1(PADDING + PILL_SIZE) - SCALE1(2) - label->h;
+						SDL_BlitSurface(label, NULL, screen, &(SDL_Rect){ox - SCALE1(WINDOW_RADIUS) + (pw-label->w)/2, MIN(ly, lmax)});
+						SDL_FreeSurface(label);
+					}
+				}
+
 				// pagination
 				ox += (pw-SCALE1(15*MENU_SLOT_COUNT))/2;
 				oy += hh+SCALE1(WINDOW_RADIUS);
