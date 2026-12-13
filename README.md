@@ -27,6 +27,7 @@ Our handhelds have more power than most retro games need. Zero uses only what th
 * **Fast**: boots in seconds, games launch almost instantly, and the menu is drawn in software
 * **Smooth**: even scrolling and clean audio, even under load
 * **Hard to break**: bad ROMs exit cleanly, saves are crash-safe, and stock bugs are fixed
+* **Quick Load**: hold X on a game to pick a save state by its picture
 * **Optimize CPU**: finds your chip's lowest safe voltage (TrimUI, opt-in)
 * **[Device Sync](docs/device-sync.md)**: copy saves and games between two handhelds, with no network needed
 * **File Transfer**: move files over FTP or a web browser, plus USB on TrimUI
