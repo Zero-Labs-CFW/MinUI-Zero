@@ -7031,7 +7031,6 @@ static void Menu_loop(void) {
 					else GFX_blitAsset(ASSET_DOT, NULL, screen, &(SDL_Rect){px+SCALE1(i*15)+4,py+SCALE1(2)});
 				}
 			}
-			}
 
 			GFX_flip(screen);
 			{
