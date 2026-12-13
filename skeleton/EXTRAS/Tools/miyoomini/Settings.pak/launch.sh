@@ -210,9 +210,9 @@ while :; do
 	set -- "$@" favorites "Favorites" "Off|On|Focus" "$FAV" "Y in a game's menu makes it a favorite.\nOn: Favorites appears on the main menu.\nFocus: the main menu is only your favorites."
 	if has_flag "$HIDE_TOOLS"; then TOOLS=Hidden; else TOOLS=Shown; fi
 	set -- "$@" tools "Tools" "Shown|Hidden" "$TOOLS" "Hidden: SELECT + START at the main menu\nstill opens Tools."
-	# Save Picker: how X opens the save picker in a game list (Dan, 2026-12-11: a row teaches people it exists)
+	# Load Menu: how X opens the menu of save states in a game list (Dan, 2026-12-11: a row teaches people it exists)
 	if has_flag "$NO_PICKER"; then PICK=Off; elif has_flag "$PICKER_TAP"; then PICK=Tap; else PICK=Hold; fi
-	set -- "$@" picker "Save Picker" "Hold|Tap|Off" "$PICK" "Hold: X resumes, hold X to pick a save.\nTap: X opens your saves to pick one.\nOff: X resumes the last save."
+	set -- "$@" picker "Load Menu" "Hold|Tap|Off" "$PICK" "Hold: Tap X to resume. Hold X to choose a save.\nTap: X opens the menu. Choose a save to load.\nOff: X only resumes the last save."
 	set -- "$@" hints "Menu Hints" "On|Off" "$(flag_off "$NO_HINTS")" "On: button hints under each list.\nOff: hidden, and lists show one more row."
 	# deep sleep exists on TrimUI and Anbernic; the Miyoo cannot (its bin/suspend is the faux sleep). On h700 only
 	# the boards that carry the sleep flag (bin/board; PLAT_supportsDeepSleep reads the same table) suspend.
