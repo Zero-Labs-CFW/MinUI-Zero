@@ -437,7 +437,7 @@ static int simple_mode = 0;
 // main after GFX_init, since MAIN_ROW_COUNT reads the device the platform detects there.
 static int menu_hints = 1;
 enum { PICKER_HOLD, PICKER_TAP, PICKER_OFF };
-static int picker_mode = PICKER_HOLD; // Settings > Save Picker: hold X, tap X, or no picker
+static int picker_mode = PICKER_HOLD; // Settings > Load Menu: hold X, tap X, or none
 static int row_count = 6;
 static char slot_path[MAX_PATH];
 
@@ -2197,7 +2197,7 @@ int main (int argc, char *argv[]) {
 
 			// X resumes on release, so telling a hold from a tap costs a tap nothing. A press only
 			// counts when it started here, so one that began in the picker resumes nothing.
-			// Settings > Save Picker: Off resumes on the press, Tap opens the picker on it (nothing saved: resumes)
+			// Settings > Load Menu: Off resumes on the press, Tap opens the picker on it (nothing saved: resumes)
 			if (total>0 && can_resume && PAD_justPressed(BTN_RESUME) && picker_mode!=PICKER_HOLD) {
 				if (picker_mode==PICKER_TAP) {
 					Picker_scan(top->entries->items[top->selected]);
