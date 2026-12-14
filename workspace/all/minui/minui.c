@@ -2182,7 +2182,8 @@ int main (int argc, char *argv[]) {
 			if (total>0 && can_resume && PAD_justPressed(BTN_RESUME) && picker_mode!=PICKER_HOLD) {
 				if (picker_mode==PICKER_TAP) {
 					Picker_scan(top->entries->items[top->selected]);
-					if (picker.slot>=0) Picker_load(picker.slot, screen);
+					// no hold to hide the loading behind: the window and both neighbors before the first draw
+					if (picker.slot>=0) while (Picker_loadNext(screen)==2);
 				}
 				if (picker_mode==PICKER_TAP && picker.slot>=0) picker.open = 1;
 				else {
