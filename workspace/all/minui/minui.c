@@ -1299,6 +1299,78 @@ static SDL_Rect Picker_content(SDL_Surface* s) { // the opaque part: a full scre
 	if (top<0) return r; // all clear: keep the whole frame
 	return (SDL_Rect){left,top,right-left,bottom-top};
 }
+// Taps for one axis of a smooth scale, src_n pixels to dst_n: an area average when shrinking (each output
+// pixel covers several source pixels) and a two-tap blend when enlarging. Weights sum to 256.
+#define PICKER_TAPS 8
+static int Picker_taps(int src_n, int dst_n, int* first, int* count, int* wt) {
+	float scale = (float)src_n / dst_n;
+	if (scale > PICKER_TAPS-1) return 0; // shrinking this far is not a preview this frontend saves
+	for (int i=0; i<dst_n; i++) {
+		float w[PICKER_TAPS] = {0};
+		int j0, n;
+		if (scale <= 1) {
+			float c = (i + 0.5f) * scale - 0.5f;
+			if (c < 0) c = 0;
+			j0 = (int)c;
+			float f = c - j0;
+			if (j0 >= src_n-1) { j0 = src_n-1; f = 0; }
+			n = f>0 ? 2 : 1;
+			w[0] = 1 - f; w[1] = f;
+		}
+		else {
+			float x0 = i * scale, x1 = (i + 1) * scale;
+			j0 = (int)x0;
+			n = 0;
+			for (int j=j0; j<x1 && j<src_n && n<PICKER_TAPS; j++, n++) {
+				float a = j < x0 ? x0 : j, b = j+1 > x1 ? x1 : j+1;
+				w[n] = b - a;
+			}
+		}
+		float sum = 0;
+		for (int t=0; t<n; t++) sum += w[t];
+		int left = 256;
+		for (int t=0; t<n; t++) {
+			wt[i*PICKER_TAPS+t] = t==n-1 ? left : (int)(w[t] / sum * 256 + 0.5f);
+			left -= wt[i*PICKER_TAPS+t];
+		}
+		first[i] = j0;
+		count[i] = n;
+	}
+	return 1;
+}
+static int Picker_smoothScale(SDL_Surface* src, SDL_Rect c, SDL_Surface* dst) { // both ARGB8888; 0 on failure
+	int w = dst->w, h = dst->h;
+	int* xf = malloc(sizeof(int) * (w + h) * (2 + PICKER_TAPS));
+	uint32_t* tmp = malloc(sizeof(uint32_t) * w * c.h);
+	if (!xf || !tmp) { free(xf); free(tmp); return 0; }
+	int *xc = xf + w, *xw = xc + w, *yf = xw + w*PICKER_TAPS, *yc = yf + h, *yw = yc + h;
+	if (!Picker_taps(c.w, w, xf, xc, xw) || !Picker_taps(c.h, h, yf, yc, yw)) { free(xf); free(tmp); return 0; }
+	for (int y=0; y<c.h; y++) { // across, into tmp
+		uint32_t* s = (uint32_t*)((uint8_t*)src->pixels + (c.y + y) * src->pitch) + c.x;
+		for (int x=0; x<w; x++) {
+			uint32_t r=0, g=0, b=0;
+			for (int t=0; t<xc[x]; t++) {
+				uint32_t p = s[xf[x]+t], k = xw[x*PICKER_TAPS+t];
+				r += (p>>16 & 0xff) * k; g += (p>>8 & 0xff) * k; b += (p & 0xff) * k;
+			}
+			tmp[y*w+x] = 0xff000000 | (r>>8)<<16 | (g>>8)<<8 | (b>>8);
+		}
+	}
+	for (int y=0; y<h; y++) { // down, into dst
+		uint32_t* d = (uint32_t*)((uint8_t*)dst->pixels + y * dst->pitch);
+		for (int x=0; x<w; x++) {
+			uint32_t r=0, g=0, b=0;
+			for (int t=0; t<yc[y]; t++) {
+				uint32_t p = tmp[(yf[y]+t)*w+x], k = yw[y*PICKER_TAPS+t];
+				r += (p>>16 & 0xff) * k; g += (p>>8 & 0xff) * k; b += (p & 0xff) * k;
+			}
+			d[x] = 0xff000000 | (r>>8)<<16 | (g>>8)<<8 | (b>>8);
+		}
+	}
+	free(xf);
+	free(tmp);
+	return 1;
+}
 static void Picker_load(int slot, SDL_Surface* screen) {
 	if (picker.loaded[slot]) return;
 	picker.loaded[slot] = 1;
@@ -1315,22 +1387,45 @@ static void Picker_load(int slot, SDL_Surface* screen) {
 	if (!src) return;
 	SDL_Rect c = Picker_content(src);
 
-	// Fit the frame into half the screen, keeping its shape. A frame at least twice as wide as it is tall
-	// (PS1 512x240, 640x240) is a double-width mode, so halve its aspect width.
-	int aw = c.w >= c.h*2 ? c.w/2 : c.w;
-	int w = screen->w / 2;
-	int h = aw>0 ? w * c.h / aw : 0;
-	if (h>screen->h/2) { h = screen->h / 2; w = h * aw / c.h; }
+	// Fit the frame, keeping its shape, into the room between the top pill and the footer (the window
+	// chrome and the age line come off that) and 5/8 of the width, so the neighbors still show. A frame
+	// at least twice as wide as it is tall (PS1 512x240, 640x240) is a double-width mode: halve its aspect width.
+	int wide = c.w >= c.h*2;
+	int aw = wide ? c.w/2 : c.w;
+	if (aw<=0 || c.h<=0) { SDL_FreeSurface(src); return; }
+	int max_w = screen->w * 5 / 8;
+	int max_h = screen->h - SCALE1(PADDING+PILL_SIZE)*2 - SCALE1(PICKER_RADIUS*3 + PICKER_DOTS_H + 4 + 4) - TTF_FontHeight(font.small);
+	if (max_h > screen->h * 3 / 5) max_h = screen->h * 3 / 5;
+	int w = max_w;
+	int h = w * c.h / aw;
+	if (h>max_h) { h = max_h; w = h * aw / c.h; }
+	// A whole-number scale keeps every game pixel the same size. Use it while it fills at least 3/4 of the
+	// fit; past that, a smaller crisp frame loses to a smooth one. An uneven factor (1.71x for NES on the
+	// Brick) copies some pixels once and some twice, which is what made the previews look jagged.
+	int k = MIN(max_w / aw, max_h / c.h);
+	if (wide && k%2) k--; // a double-width frame scales its width by k/2
+	int crisp = k>=1 && k*c.h*4 >= h*3;
+	if (crisp) { w = k * aw; h = k * c.h; }
 	SDL_Surface* dst = NULL;
-	if (w>0 && h>0) dst = SDL_CreateRGBSurface(0, w, h, src->format->BitsPerPixel,
-		src->format->Rmask, src->format->Gmask, src->format->Bmask, src->format->Amask);
-	if (dst) { // nearest neighbor, then convert: far fewer pixels to convert than in a full screen source
-		int bpp = src->format->BytesPerPixel;
-		for (int y=0; y<h; y++) {
-			uint8_t* d = (uint8_t*)dst->pixels + y * dst->pitch;
-			uint8_t* r = (uint8_t*)src->pixels + (c.y + y * c.h / h) * src->pitch;
-			for (int x=0; x<w; x++) memcpy(d + x*bpp, r + (c.x + x * c.w / w) * bpp, bpp);
+	if (crisp) {
+		dst = SDL_CreateRGBSurface(0, w, h, src->format->BitsPerPixel,
+			src->format->Rmask, src->format->Gmask, src->format->Bmask, src->format->Amask);
+		if (dst) { // nearest neighbor at a whole-number scale, then convert: fewer pixels to convert
+			int bpp = src->format->BytesPerPixel;
+			for (int y=0; y<h; y++) {
+				uint8_t* d = (uint8_t*)dst->pixels + y * dst->pitch;
+				uint8_t* r = (uint8_t*)src->pixels + (c.y + y * c.h / h) * src->pitch;
+				for (int x=0; x<w; x++) memcpy(d + x*bpp, r + (c.x + x * c.w / w) * bpp, bpp);
+			}
 		}
+	}
+	else {
+		dst = SDL_CreateRGBSurface(0, w, h, 32, 0x00ff0000, 0x0000ff00, 0x000000ff, 0xff000000);
+		SDL_Surface* s32 = dst ? SDL_ConvertSurface(src, dst->format, 0) : NULL;
+		if (!s32 || !Picker_smoothScale(s32, c, dst)) { if (dst) SDL_FreeSurface(dst); dst = NULL; }
+		if (s32) SDL_FreeSurface(s32);
+	}
+	if (dst) {
 		picker.previews[slot] = SDL_ConvertSurface(dst, screen->format, 0);
 		SDL_FreeSurface(dst);
 	}
