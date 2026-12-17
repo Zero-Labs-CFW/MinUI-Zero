@@ -1268,6 +1268,8 @@ static struct {
 	SDL_Surface* previews[STATE_SLOT_COUNT]; // scaled to fit the window
 	time_t mtime[STATE_SLOT_COUNT]; // when the state was saved, 0 when that cannot be shown
 	SDL_Surface* labels[STATE_SLOT_COUNT]; // its age as text, drawn once
+	int mixed; // the saved frames differ in size (PS1 switches video modes): scale them all smoothly to one size
+	int mix_aw, mix_h; // that one size's shape: the first saved frame's display width and height
 } picker;
 
 static void Picker_close(void) {
@@ -1301,10 +1303,10 @@ static SDL_Rect Picker_content(SDL_Surface* s) { // the opaque part: a full scre
 }
 // Taps for one axis of a smooth scale, src_n pixels to dst_n: an area average when shrinking (each output
 // pixel covers several source pixels) and a two-tap blend when enlarging. Weights sum to 256.
-#define PICKER_TAPS 8
+#define PICKER_TAPS 17
 static int Picker_taps(int src_n, int dst_n, int* first, int* count, int* wt) {
 	float scale = (float)src_n / dst_n;
-	if (scale > PICKER_TAPS-1) return 0; // shrinking this far is not a preview this frontend saves
+	if (scale > PICKER_TAPS-1) return 0; // a 16x shrink covers a 4K screenshot
 	for (int i=0; i<dst_n; i++) {
 		float w[PICKER_TAPS] = {0};
 		int j0, n;
@@ -1326,12 +1328,15 @@ static int Picker_taps(int src_n, int dst_n, int* first, int* count, int* wt) {
 				w[n] = b - a;
 			}
 		}
-		float sum = 0;
+		float sum = 0, acc = 0;
 		for (int t=0; t<n; t++) sum += w[t];
-		int left = 256;
+		int prev = 0; // round the running total, not each weight: the weights then sum to 256 and none goes negative
 		for (int t=0; t<n; t++) {
-			wt[i*PICKER_TAPS+t] = t==n-1 ? left : (int)(w[t] / sum * 256 + 0.5f);
-			left -= wt[i*PICKER_TAPS+t];
+			acc += w[t];
+			int cum = t==n-1 ? 256 : (int)(acc / sum * 256 + 0.5f);
+			if (cum > 256) cum = 256;
+			wt[i*PICKER_TAPS+t] = cum - prev;
+			prev = cum;
 		}
 		first[i] = j0;
 		count[i] = n;
@@ -1371,6 +1376,47 @@ static int Picker_smoothScale(SDL_Surface* src, SDL_Rect c, SDL_Surface* dst) { 
 	free(tmp);
 	return 1;
 }
+static void Picker_pixelAspect(const char* path, int* xp, int* yp) { // minarch's biX/YPelsPerMeter, 0 if unset
+	uint8_t h[46];
+	FILE* f = fopen(path, "rb");
+	if (!f) return;
+	if (fread(h, 1, sizeof(h), f)==sizeof(h) && h[0]=='B' && h[1]=='M' && h[14]>=40) { // not an old 12-byte OS/2 header
+		*xp = (int32_t)(h[38] | h[39]<<8 | h[40]<<16 | (uint32_t)h[41]<<24);
+		*yp = (int32_t)(h[42] | h[43]<<8 | h[44]<<16 | (uint32_t)h[45]<<24);
+	}
+	fclose(f);
+}
+#define PICKER_MAX_FRAME 4096
+static int Picker_aspectWidth(const char* path, int cw, int ch) { // the frame's display width in rows of ch; 0 if it cannot be shown
+	// minarch records the core's aspect in the BMP header. A preview saved before it did is guessed: a frame
+	// 256 or more wide is a TV console (NES/SNES 256x224, Genesis 320x224, PS1 512x240) shown at 4:3, and a
+	// narrower one is a handheld (GB, GBA, Game Gear, NGP, PICO-8) whose pixels are square.
+	if (cw<=0 || ch<=0 || cw>PICKER_MAX_FRAME || ch>PICKER_MAX_FRAME) return 0;
+	int xp = 0, yp = 0, aw;
+	Picker_pixelAspect(path, &xp, &yp);
+	if (xp>0 && yp>0 && xp<=(int64_t)yp*4 && yp<=(int64_t)xp*4) aw = (int)((int64_t)cw * yp / xp);
+	else aw = cw >= 256 ? ch * 4 / 3 : cw;
+	// Only rounding error snaps to square (or double-width) pixels so the frame can scale by a whole number.
+	// Every real shape is kept, as the game shows it: NES 8:7 is 14% off square, and drawing it square made
+	// the preview visibly narrower than the same frame in the in-game Load.
+	if (abs(aw - cw) * 100 < aw * 3) aw = cw;
+	else if (abs(aw - cw/2) * 100 < aw * 3) aw = cw / 2;
+	return aw>0 ? aw : 0;
+}
+static void Picker_maxSize(SDL_Surface* screen, int* max_w, int* max_h) {
+	// the room between the top pill and the footer (the window chrome and the age line come off that)
+	// and 5/8 of the width, so the neighbors still show
+	*max_w = screen->w * 5 / 8;
+	*max_h = screen->h - SCALE1(PADDING+PILL_SIZE)*2 - SCALE1(PICKER_RADIUS*3 + PICKER_DOTS_H + 4 + 4) - TTF_FontHeight(font.small);
+	if (*max_h > screen->h * 3 / 5) *max_h = screen->h * 3 / 5;
+}
+static void Picker_fit(SDL_Surface* screen, int aw, int ch, int* w, int* h) { // a frame aw wide (display) and ch tall, fit keeping its shape
+	int max_w, max_h;
+	Picker_maxSize(screen, &max_w, &max_h);
+	*w = max_w;
+	*h = (int)((int64_t)max_w * ch / aw);
+	if (*h>max_h) { *h = max_h; *w = (int)((int64_t)max_h * aw / ch); }
+}
 static void Picker_load(int slot, SDL_Surface* screen) {
 	if (picker.loaded[slot]) return;
 	picker.loaded[slot] = 1;
@@ -1387,24 +1433,22 @@ static void Picker_load(int slot, SDL_Surface* screen) {
 	if (!src) return;
 	SDL_Rect c = Picker_content(src);
 
-	// Fit the frame, keeping its shape, into the room between the top pill and the footer (the window
-	// chrome and the age line come off that) and 5/8 of the width, so the neighbors still show. A frame
-	// at least twice as wide as it is tall (PS1 512x240, 640x240) is a double-width mode: halve its aspect width.
-	int wide = c.w >= c.h*2;
-	int aw = wide ? c.w/2 : c.w;
-	if (aw<=0 || c.h<=0) { SDL_FreeSurface(src); return; }
-	int max_w = screen->w * 5 / 8;
-	int max_h = screen->h - SCALE1(PADDING+PILL_SIZE)*2 - SCALE1(PICKER_RADIUS*3 + PICKER_DOTS_H + 4 + 4) - TTF_FontHeight(font.small);
-	if (max_h > screen->h * 3 / 5) max_h = screen->h * 3 / 5;
-	int w = max_w;
-	int h = w * c.h / aw;
-	if (h>max_h) { h = max_h; w = h * aw / c.h; }
-	// A whole-number scale keeps every game pixel the same size. Use it while it fills at least 3/4 of the
-	// fit; past that, a smaller crisp frame loses to a smooth one. An uneven factor (1.71x for NES on the
+	int aw = Picker_aspectWidth(bmp_path, c.w, c.h);
+	if (!aw) { SDL_FreeSurface(src); return; }
+	int half = aw*2 == c.w;
+	int max_w, max_h, w, h;
+	Picker_maxSize(screen, &max_w, &max_h);
+	// frames of different sizes all take the first one's shape, so the window keeps one size as you scroll
+	if (picker.mixed) Picker_fit(screen, picker.mix_aw, picker.mix_h, &w, &h);
+	else Picker_fit(screen, aw, c.h, &w, &h);
+	if (w<1 || h<1) { SDL_FreeSurface(src); return; }
+	// A whole-number scale keeps every game pixel the same size. Use it only when it nearly fills the
+	// fit (7/8): a smaller crisp frame loses to a smooth one, and PS1 slots in different video modes (320x240
+	// at 1x beside 512x240 smoothed) would change size as you scroll. An uneven factor (1.71x for NES on the
 	// Brick) copies some pixels once and some twice, which is what made the previews look jagged.
-	int k = MIN(max_w / aw, max_h / c.h);
-	if (wide && k%2) k--; // a double-width frame scales its width by k/2
-	int crisp = k>=1 && k*c.h*4 >= h*3;
+	int k = aw==c.w || half ? MIN(max_w / aw, max_h / c.h) : 0; // any other shape scales unevenly across
+	if (half && k%2) k--; // a double-width frame scales its width by k/2
+	int crisp = !picker.mixed && k>=1 && k*c.h*8 >= h*7;
 	if (crisp) { w = k * aw; h = k * c.h; }
 	SDL_Surface* dst = NULL;
 	if (crisp) {
@@ -1453,6 +1497,24 @@ static int Picker_loadNext(SDL_Surface* screen) { // one preview: the shown slot
 	}
 	return 0;
 }
+static int Picker_frameSize(const char* path, int* w, int* h) { // from the BMP or PNG header, without decoding
+	uint8_t b[26];
+	FILE* f = fopen(path, "rb");
+	if (!f) return 0;
+	int n = fread(b, 1, sizeof(b), f);
+	fclose(f);
+	if (n>=26 && b[0]=='B' && b[1]=='M' && b[14]>=40) { // not an old 12-byte OS/2 header
+		*w = (int32_t)(b[18] | b[19]<<8 | b[20]<<16 | (uint32_t)b[21]<<24);
+		*h = abs((int32_t)(b[22] | b[23]<<8 | b[24]<<16 | (uint32_t)b[25]<<24)); // negative when top-down
+		return 1;
+	}
+	if (n>=24 && b[0]==0x89 && b[1]=='P' && b[2]=='N' && b[3]=='G') {
+		*w = (int)((uint32_t)b[16]<<24 | b[17]<<16 | b[18]<<8 | b[19]);
+		*h = (int)((uint32_t)b[20]<<24 | b[21]<<16 | b[22]<<8 | b[23]);
+		return 1;
+	}
+	return 0;
+}
 static void Picker_scan(Entry* entry) { // find the game's states; picker.slot is -1 when it has none
 	Picker_close();
 	picker.ready = 1;
@@ -1474,6 +1536,24 @@ static void Picker_scan(Entry* entry) { // find the game's states; picker.slot i
 		if (picker.has[i] && stat(state_path, &st)==0) picker.mtime[i] = st.st_mtime;
 	}
 
+	// saved frames of different sizes (PS1 320x240 beside 512x240) cannot all scale by a whole number to
+	// one size, so they all scale smoothly to it: the window keeps its size as you scroll
+	int fw0 = 0, fh0 = 0, aw0 = 0, shaped = 0;
+	for (int i=0; i<STATE_SLOT_COUNT; i++) {
+		char bmp_path[MAX_PATH];
+		int fw, fh;
+		if (!picker.has[i] || snprintf(bmp_path, sizeof(bmp_path), "%s.%d.bmp", picker.base, i) >= (int)sizeof(bmp_path)) continue;
+		if (!Picker_frameSize(bmp_path, &fw, &fh)) continue;
+		int aw = Picker_aspectWidth(bmp_path, fw, fh), xp = 0, yp = 0;
+		Picker_pixelAspect(bmp_path, &xp, &yp);
+		if (!fw0) { fw0 = fw; fh0 = fh; picker.mix_aw = aw; picker.mix_h = fh; }
+		else if (fw!=fw0 || fh!=fh0 || aw!=aw0) picker.mixed = 1;
+		// a frame that recorded its shape sets it over one saved before minarch recorded shapes
+		if (aw && xp>0 && yp>0 && !shaped) { shaped = 1; picker.mix_aw = aw; picker.mix_h = fh; }
+		if (!aw0) aw0 = aw;
+	}
+	if (!picker.mix_aw) picker.mixed = 0; // the first frame cannot be shown, so it cannot set the shape
+
 	// start on the slot a tap would resume
 	int slot = getInt(slot_path);
 	if (slot<0 || slot>=STATE_SLOT_COUNT || !picker.has[slot]) slot = Picker_neighbor(-1, 1);
@@ -1486,6 +1566,7 @@ static void Picker_blankSize(SDL_Surface* screen, int* w, int* h) { // a state w
 		*h = picker.previews[i]->h;
 		return;
 	}
+	if (picker.mixed) { Picker_fit(screen, picker.mix_aw, picker.mix_h, w, h); return; } // the size every preview will have
 	*w = screen->w / 2; // none loaded (yet): half the screen
 	*h = screen->h / 2;
 }

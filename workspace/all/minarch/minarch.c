@@ -6494,6 +6494,21 @@ static void Menu_updateState(void) {
 	// LOG_info("save_path: %s (%i)\n", save_path, menu.save_exists);
 	// LOG_info("bmp_path: %s txt_path: %s (%i)\n", menu.bmp_path, menu.txt_path, menu.preview_exists);
 }
+// The preview holds the core's raw frame, whose pixels are often not square (PS1 512x240 shows as 4:3).
+// Record the display shape in the BMP's own pixel density fields (biXPelsPerMeter/biYPelsPerMeter,
+// which SDL writes as 0) so the launcher's Quick Load can draw it at the right aspect.
+static void State_markPreviewAspect(const char* path, int w, int h) {
+	double a = core.aspect_ratio;
+	if (a<=0 || w<=0 || h<=0) return;
+	int32_t xp = (int32_t)(10000.0 * w / (h * a) + 0.5), yp = 10000;
+	if (xp<=0) return;
+	uint8_t le[8] = { xp, xp>>8, xp>>16, xp>>24, yp, yp>>8, yp>>16, yp>>24 };
+	FILE* f = fopen(path, "r+b");
+	if (!f) return;
+	char bm[2];
+	if (fread(bm, 1, 2, f)==2 && bm[0]=='B' && bm[1]=='M' && fseek(f, 38, SEEK_SET)==0) fwrite(le, 1, 8, f);
+	fclose(f);
+}
 static int Menu_saveState(void) {
 	// LOG_info("Menu_saveState\n");
 
@@ -6541,6 +6556,7 @@ static int Menu_saveState(void) {
 		SDL_RWops* out = SDL_RWFromFile(menu.bmp_path, "wb");
 		if (!out || SDL_SaveBMP_RW(bitmap, out, 1))
 			LOG_error("Error writing state preview: %s (%s)\n", menu.bmp_path, SDL_GetError());
+		else State_markPreviewAspect(menu.bmp_path, bitmap->w, bitmap->h);
 		if (bitmap!=menu.bitmap) SDL_FreeSurface(bitmap);
 	}
 	else LOG_error("Error creating state preview (%s)\n", SDL_GetError());
