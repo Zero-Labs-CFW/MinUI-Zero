@@ -1395,10 +1395,11 @@ static int Picker_aspectWidth(const char* path, int cw, int ch) { // the frame's
 	Picker_pixelAspect(path, &xp, &yp);
 	if (xp>0 && yp>0 && xp<=(int64_t)yp*4 && yp<=(int64_t)xp*4) aw = (int)((int64_t)cw * yp / xp);
 	else aw = cw >= ch*2 ? ch * 4 / 3 : cw;
-	// Near-square pixels stay square (NES 8:7 is 14% off), so the frame can scale by a whole number;
-	// only a clearly different shape (PS1 512x240 is 20% off double width) is drawn at its own aspect.
-	if (abs(aw - cw) * 100 < aw * 15) aw = cw; // PS1 368x240 is exactly 15% off 4:3, so it keeps its aspect
-	else if (abs(aw - cw/2) * 100 < aw * 15) aw = cw / 2;
+	// Only rounding error snaps to square (or double-width) pixels so the frame can scale by a whole number.
+	// Every real shape is kept, as the game shows it: NES 8:7 is 14% off square, and drawing it square made
+	// the preview visibly narrower than the same frame in the in-game Load.
+	if (abs(aw - cw) * 100 < aw * 3) aw = cw;
+	else if (abs(aw - cw/2) * 100 < aw * 3) aw = cw / 2;
 	return aw>0 ? aw : 0;
 }
 static void Picker_maxSize(SDL_Surface* screen, int* max_w, int* max_h) {
@@ -1536,14 +1537,19 @@ static void Picker_scan(Entry* entry) { // find the game's states; picker.slot i
 
 	// saved frames of different sizes (PS1 320x240 beside 512x240) cannot all scale by a whole number to
 	// one size, so they all scale smoothly to it: the window keeps its size as you scroll
-	int fw0 = 0, fh0 = 0;
-	for (int i=0; i<STATE_SLOT_COUNT && !picker.mixed; i++) {
+	int fw0 = 0, fh0 = 0, aw0 = 0, shaped = 0;
+	for (int i=0; i<STATE_SLOT_COUNT; i++) {
 		char bmp_path[MAX_PATH];
 		int fw, fh;
 		if (!picker.has[i] || snprintf(bmp_path, sizeof(bmp_path), "%s.%d.bmp", picker.base, i) >= (int)sizeof(bmp_path)) continue;
 		if (!Picker_frameSize(bmp_path, &fw, &fh)) continue;
-		if (!fw0) { fw0 = fw; fh0 = fh; picker.mix_aw = Picker_aspectWidth(bmp_path, fw, fh); picker.mix_h = fh; }
-		else if (fw!=fw0 || fh!=fh0) picker.mixed = 1;
+		int aw = Picker_aspectWidth(bmp_path, fw, fh), xp = 0, yp = 0;
+		Picker_pixelAspect(bmp_path, &xp, &yp);
+		if (!fw0) { fw0 = fw; fh0 = fh; picker.mix_aw = aw; picker.mix_h = fh; }
+		else if (fw!=fw0 || fh!=fh0 || aw!=aw0) picker.mixed = 1;
+		// a frame that recorded its shape sets it over one saved before minarch recorded shapes
+		if (aw && xp>0 && yp>0 && !shaped) { shaped = 1; picker.mix_aw = aw; picker.mix_h = fh; }
+		if (!aw0) aw0 = aw;
 	}
 	if (!picker.mix_aw) picker.mixed = 0; // the first frame cannot be shown, so it cannot set the shape
 
