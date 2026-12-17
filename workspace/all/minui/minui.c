@@ -2451,6 +2451,18 @@ int main (int argc, char *argv[]) {
 				tmp[0] = '\0';
 				
 				sprintf(res_path, "%s/.res/%s.png", res_root, res_name);
+				// A disc game is a folder (PS/Game/Game.cue) listed and drawn by the folder's art
+				// (PS/.res/Game.png), but Favorites and Recently Played hold the cue or m3u inside it
+				// (#15). When that file is named after its folder, fall back to the folder's art.
+				if (entry->type==ENTRY_ROM && !exists(res_path)) {
+					char* dir_name = strrchr(res_root, '/');
+					char* dot = strrchr(res_name, '.');
+					size_t stem = dot ? (size_t)(dot - res_name) : strlen(res_name);
+					if (dir_name && dir_name > res_root && strlen(dir_name+1)==stem && !strncmp(dir_name+1, res_name, stem)) {
+						dir_name[0] = '\0';
+						snprintf(res_path, sizeof(res_path), "%s/.res/%s.png", res_root, dir_name+1);
+					}
+				}
 				// NO logging here: this runs on every menu redraw (i.e. every button press), and
 				// stdout is redirected to a file ON THE SD CARD by MinUI.pak/launch.sh — so a
 				// debug line here is an SD write per keypress, for a path that usually does not
