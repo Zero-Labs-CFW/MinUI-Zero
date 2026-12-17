@@ -8,7 +8,7 @@ TrimUI and Miyoo ride along with the stock firmware, nothing is erased: unzip on
 
 ## Anbernic
 
-Anbernic runs on [BaseOS](https://github.com/pvaibhav/BaseOS) by pvaibhav, a small open OS for the H700 handhelds. BaseOS does the boot and drives the screen, and Zero is the launcher on top. Zero doesn't include BaseOS: download BaseOS 1.5.5 for your model from the [BaseOS releases](https://github.com/pvaibhav/BaseOS/releases), flash it with Raspberry Pi Imager, balenaEtcher, or `dd` (which erases the card), and boot it once. Then unzip the Anbernic zip onto the card's `BASEOS` volume and power on. To update Zero later, unzip the new Anbernic zip over the old one. The Zero image from v1.10 and earlier is retired, and flashing BaseOS erases the card: copy `Saves`, `Roms`, `Bios` and the hidden `.userdata` folder (save states and settings) off that card first, and copy them back afterwards.
+Anbernic runs on [BaseOS](https://github.com/pvaibhav/BaseOS) by pvaibhav, a small open OS for the H700 handhelds. BaseOS does the boot and drives the screen, and Zero is the launcher on top. Zero doesn't include BaseOS: download BaseOS 1.6.0 for your model from the [BaseOS releases](https://github.com/pvaibhav/BaseOS/releases), flash it with Raspberry Pi Imager, balenaEtcher, or `dd` (which erases the card), and boot it once. Then unzip the Anbernic zip onto the card's `BASEOS` volume and power on. To update Zero later, unzip the new Anbernic zip over the old one. The Zero image from v1.10 and earlier is retired, and flashing BaseOS erases the card: copy `Saves`, `Roms`, `Bios` and the hidden `.userdata` folder (save states and settings) off that card first, and copy them back afterwards.
 
 ## More systems
 
