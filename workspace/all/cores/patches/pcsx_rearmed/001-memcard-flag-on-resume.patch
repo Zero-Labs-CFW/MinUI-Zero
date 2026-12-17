@@ -1,0 +1,74 @@
+--- a/libpcsxcore/misc.c	2026-12-13 11:16:39
++++ b/libpcsxcore/misc.c	2026-12-13 11:16:39
+@@ -718,8 +718,55 @@
+ 	u32 frame_counter;
+ 	int CdromFrontendId;
+ 	u32 save_counter;
++	// MinUI Zero: the memory cards as the state was made (after ZyperOS).
++	// An older state has no MCD_MAGIC here and is handled as before.
++	u32 mcd_magic;
++	u32 mcd_hash[2][2];
++	u32 mcd_flags;
+ };
++
++// sioFreeze() marks both cards "changed" on every state load, so a game
++// resumed from a state (MinUI resumes PS1 from one after every power-off)
++// can see a new card and refuse or lose its save. Keep the card's flag
++// when the card is byte-for-byte the one the state was made with; a card
++// that changed since is still marked changed.
++#define MCD_MAGIC 0x4644434d
++
++static void mcd_hash(const char *data, u32 out[2])
++{
++	const u8 *d = (const u8 *)data;
++	uint64_t h = 0xcbf29ce484222325ull;
++	size_t i;
+ 
++	for (i = 0; i < MCD_SIZE; i++)
++		h = (h ^ d[i]) * 0x100000001b3ull;
++	out[0] = (u32)h;
++	out[1] = (u32)(h >> 32);
++}
++
++static void mcd_save(struct misc_save_data *misc)
++{
++	misc->mcd_magic = MCD_MAGIC;
++	mcd_hash(Mcd1Data, misc->mcd_hash[0]);
++	mcd_hash(Mcd2Data, misc->mcd_hash[1]);
++	misc->mcd_flags = McdFlag[0] | (McdFlag[1] << 8);
++}
++
++// Call after sioFreeze(f, 0)
++static void mcd_load(const struct misc_save_data *misc)
++{
++	u32 h[2];
++
++	if (misc->magic != MISC_MAGIC || misc->mcd_magic != MCD_MAGIC)
++		return;
++	mcd_hash(Mcd1Data, h);
++	if (h[0] == misc->mcd_hash[0][0] && h[1] == misc->mcd_hash[0][1])
++		McdFlag[0] = misc->mcd_flags & 0xff;
++	mcd_hash(Mcd2Data, h);
++	if (h[0] == misc->mcd_hash[1][0] && h[1] == misc->mcd_hash[1][1])
++		McdFlag[1] = (misc->mcd_flags >> 8) & 0xff;
++}
++
+ #define EX_SCREENPIC_SIZE (128 * 96 * 3)
+ 
+ int SaveState(const char *file) {
+@@ -755,6 +802,7 @@
+ 	misc->frame_counter = frame_counter;
+ 	misc->CdromFrontendId = CdromFrontendId;
+ 	misc->save_counter = ++save_counter;
++	mcd_save(misc);
+ 
+ 	psxCpu->Notify(R3000ACPU_NOTIFY_BEFORE_SAVE, NULL);
+ 
+@@ -925,6 +973,7 @@
+ 	}
+ 
+ 	sioFreeze(f, 0);
++	mcd_load(misc);
+ 	cdrFreeze(f, 0);
+ 	psxHwFreeze(f, 0);
+ 	psxRcntFreeze(f, 0);

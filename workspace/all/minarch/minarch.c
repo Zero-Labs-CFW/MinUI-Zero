@@ -13,6 +13,7 @@
 #include <math.h>
 #include <sys/stat.h>
 #include <errno.h>
+#include <dirent.h>
 #include <zlib.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -907,24 +908,8 @@ static int Crash_writeAll(int fd, const void* data, size_t size) {
 	return 0;
 }
 
-// Async-signal-safe teardown for an orderly kill: release the audio device, restore the clock,
-// then die with the default disposition so the exit status still reads as signalled.
-static void Term_handler(int sig) {
-	signal(SIGTERM, SIG_DFL); signal(SIGINT, SIG_DFL); // no recursion
-	PLAT_resetAudio();
-	PLAT_emergencyRestoreCPUVolt();
-	raise(sig);
-}
-
-static void Crash_handler(int sig) {
-	signal(SIGSEGV, SIG_DFL); signal(SIGBUS, SIG_DFL); signal(SIGILL, SIG_DFL);
-	signal(SIGFPE, SIG_DFL); signal(SIGABRT, SIG_DFL); // no recursion
-	// Release the audio device FIRST. On SigmaStar, MI_AO_SetPubAttr cannot reconfigure a codec
-	// that is still enabled, and libmi_ao tracks enablement PER PROCESS — so a process that dies
-	// without disabling leaves the device wedged with NO userspace way back. Every game launched
-	// afterwards is silent until reboot (MEASURED across a reboot, 5 systems). Dying is the one
-	// moment we must not skip this.
-	PLAT_resetAudio();
+// Emergency-write SRAM/RTC from a signal handler. Async-signal-safe: raw syscalls only.
+static void Crash_saveNow(const char* msg, size_t msg_len) {
 #ifdef ZERO_FRONTEND_THREADING_V2
 	// Codex #4: only the thread that OWNS core execution may emergency-save. At depth-2 a
 	// MAIN-side fault (present path) can fire while CORE is mid-mutation of emulated memory —
@@ -939,15 +924,12 @@ static void Crash_handler(int sig) {
 		                >= atomic_load_explicit(&zero_ftv2.fr.svc_requested, memory_order_relaxed);
 		if (zero_ftv2_inited && zero_ftv2_depth2 && zero_ftv2_running
 		 && fc_current_phase() == FCP_NONE && !ring_idle) {
-		static const char skip[] = "minarch: fatal signal on non-core thread — skipping emergency save (torn-write guard)\n";
+		static const char skip[] = "minarch: signal on non-core thread — skipping emergency save (torn-write guard)\n";
 		write(STDERR_FILENO, skip, sizeof(skip)-1);
-		PLAT_emergencyRestoreCPUVolt();
-		raise(sig);
 		return;
 	}
 #endif
-	static const char msg[] = "minarch: fatal signal — emergency-saving SRAM/RTC\n";
-	write(STDERR_FILENO, msg, sizeof(msg)-1);
+	write(STDERR_FILENO, msg, msg_len);
 	int renamed = 0;
 	for (int i=0; i<2; i++) {
 		if (!crash_save[i].data || !crash_save[i].size) continue;
@@ -960,6 +942,31 @@ static void Crash_handler(int sig) {
 		else unlink(crash_save[i].tmp);
 	}
 	if (renamed && crash_save_dir_fd >= 0) fsync(crash_save_dir_fd);
+}
+
+// An orderly kill (SIGTERM/SIGINT from a script or killall): save SRAM/RTC like a crash does,
+// since the game never reaches its normal quit path, then release audio, restore the clock,
+// and die with the default disposition so the exit status still reads as signalled.
+static void Term_handler(int sig) {
+	signal(SIGTERM, SIG_DFL); signal(SIGINT, SIG_DFL); // no recursion
+	PLAT_resetAudio();
+	static const char msg[] = "minarch: terminated — saving SRAM/RTC\n";
+	Crash_saveNow(msg, sizeof(msg)-1);
+	PLAT_emergencyRestoreCPUVolt();
+	raise(sig);
+}
+
+static void Crash_handler(int sig) {
+	signal(SIGSEGV, SIG_DFL); signal(SIGBUS, SIG_DFL); signal(SIGILL, SIG_DFL);
+	signal(SIGFPE, SIG_DFL); signal(SIGABRT, SIG_DFL); // no recursion
+	// Release the audio device FIRST. On SigmaStar, MI_AO_SetPubAttr cannot reconfigure a codec
+	// that is still enabled, and libmi_ao tracks enablement PER PROCESS — so a process that dies
+	// without disabling leaves the device wedged with NO userspace way back. Every game launched
+	// afterwards is silent until reboot (MEASURED across a reboot, 5 systems). Dying is the one
+	// moment we must not skip this.
+	PLAT_resetAudio();
+	static const char msg[] = "minarch: fatal signal — emergency-saving SRAM/RTC\n";
+	Crash_saveNow(msg, sizeof(msg)-1);
 	// voltage authority: restore stock volts before dying. MUST be the lock-free emergency
 	// variant — the normal restore takes uv_lock, which the hold thread owns ~20% of the
 	// time; a mutex here could deadlock the dying process into a frozen zombie (audit fix).
@@ -1551,7 +1558,9 @@ static struct Config {
 // "bind Brightness Down/Up" line, so the default applies and Shortcuts_resolveBrightness clears it
 // if the key is taken. A cfg saved after carries an explicit line (the default, NONE, or the
 // player's choice), and that line is the player's state like any other binding.
+static int brightness_yielded[2]; // Down, Up: cleared by a conflict on this console, not by the player
 static void Shortcuts_reset(void) {
+	brightness_yielded[0] = brightness_yielded[1] = 0;
 	for (int i=0; config.shortcuts[i].name; i++) {
 		ButtonMapping* mapping = &config.shortcuts[i];
 		mapping->local = BTN_ID_NONE;
@@ -1579,6 +1588,7 @@ static void Shortcuts_resolveBrightness(void) {
 			if (other->ignore) continue; // an input this core does not have is not a binding in use
 			taken = other->local==mapping->local && other->mod==mapping->mod;
 		}
+		brightness_yielded[i-SHORTCUT_BRIGHTNESS_DOWN] = taken;
 		if (!taken) continue;
 		LOG_info("shortcut %s yields its button to another binding\n", mapping->name);
 		mapping->local = BTN_ID_NONE;
@@ -1846,6 +1856,15 @@ static void Config_getPath(char* filename, int override) {
 	else sprintf(filename, "%s/minarch%s.cfg", core.config_dir, device_tag);
 	LOG_info("Config_getPath %s\n", filename);
 }
+// The Frontend options Save for console can copy to other consoles (with every shortcut). The rest
+// of Frontend, Controls and Emulator options stay per console.
+static int Config_isGlobalOption(int i) {
+	switch (i) {
+		case FE_OPT_SCALING: case FE_OPT_EFFECT: case FE_OPT_SHARPNESS:
+		case FE_OPT_DEBUG: case FE_OPT_MAXFF: case FE_OPT_FF_AUDIO: return 1;
+	}
+	return 0;
+}
 static void Config_init(void) {
 	if (!config.default_cfg || config.initialized) return;
 	
@@ -2072,7 +2091,33 @@ static void Config_readOptionsString(char* cfg, int is_user, int user_version) {
 		OptionList_setOptionValue(&config.core, option->key, value);
 	}
 }
-static void Config_readControlsString(char* cfg) {
+// Controls get the same one-shot migration as options, with their own stamp: Save for console
+// stamps pushed cfgs with CFG_VERSION only when it pushed every option the table could drop, and
+// it never pushes a control, so a control entry in cfg_stale_keys would leave every pushed cfg
+// unstamped. A saved cfg below a bind's version drops that bind once, and only where the pak's
+// default.cfg binds it to `to`; Config_write stamps CFG_BINDS_VERSION, so a later choice sticks.
+#define CFG_BINDS_VERSION 1
+#define CFG_BINDS_VERSION_KEY "minarch_binds_version"
+static const CfgStaleKey cfg_stale_binds[] = {
+	// v1: TrimUI PS binds the Brick Pro stick clicks; a cfg saved before carried L3/R3 = NONE
+	{ "bind L3 Button", "L3", 1 },
+	{ "bind R3 Button", "R3", 1 },
+	{ NULL, NULL, 0 },
+};
+static int Config_dropStaleBind(const char* key, int binds_version) {
+	for (int i=0; cfg_stale_binds[i].key; i++) {
+		const CfgStaleKey* e = &cfg_stale_binds[i];
+		if (strcmp(key, e->key) || binds_version >= e->version) continue;
+		char shipped[256];
+		if (!config.default_cfg || !Config_getValue(config.default_cfg, key, shipped, NULL)) return 0;
+		char* colon = strrchr(shipped, ':');
+		if (colon) *colon = '\0';
+		return !strcmp(shipped, e->to);
+	}
+	return 0;
+}
+// binds_version: -1 for the shipped default.cfg, else the saved cfg's CFG_BINDS_VERSION_KEY (0 when it has none)
+static void Config_readControlsString(char* cfg, int binds_version) {
 	if (!cfg) return;
 
 	LOG_info("Config_readControlsString\n");
@@ -2087,6 +2132,10 @@ static void Config_readControlsString(char* cfg) {
 		
 		if (!Config_getValue(cfg, key, value, NULL)) continue;
 		if ((tmp = strrchr(value, ':'))) *tmp = '\0'; // this is a binding artifact in default.cfg, ignore
+		if (binds_version>=0 && Config_dropStaleBind(key, binds_version)) {
+			LOG_info("migrating saved cfg (binds v%d -> v%d): dropping %s = %s\n", binds_version, CFG_BINDS_VERSION, key, value);
+			continue;
+		}
 		
 		int id = -1;
 		for (int j=0; button_labels[j]; j++) {
@@ -2204,28 +2253,30 @@ static void Config_free(void) {
 	if (config.user_cfg) free(config.user_cfg);
 	config.system_cfg = config.default_cfg = config.user_cfg = NULL; // freed pointers must not look usable
 }
+// An unstamped saved cfg is pre-migration, which is the whole point of the check: treat a
+// missing key as version 0 rather than assuming current.
+static int Config_savedVersion(char* cfg) {
+	char value[256];
+	if (cfg && Config_getValue(cfg, CFG_VERSION_KEY, value, NULL)) return Config_parseVersion(value);
+	return 0;
+}
 static void Config_readOptions(void) {
 	// Per-launch: the shipped chain is re-read every time, so its opinions must be too.
 	memset(cfg_stale_shipped, 0, sizeof(cfg_stale_shipped));
 
 	Config_readOptionsString(config.system_cfg, 0, CFG_VERSION);
 	Config_readOptionsString(config.default_cfg, 0, CFG_VERSION);
-
-	// An unstamped saved cfg is pre-migration, which is the whole point of the check — treat a
-	// missing key as version 0 rather than assuming current.
-	int user_version = 0;
-	if (config.user_cfg) {
-		char value[256];
-		if (Config_getValue(config.user_cfg, CFG_VERSION_KEY, value, NULL))
-			user_version = Config_parseVersion(value);
-	}
-	Config_readOptionsString(config.user_cfg, 1, user_version); // saved: no lock override, migrated
+	Config_readOptionsString(config.user_cfg, 1, Config_savedVersion(config.user_cfg)); // saved: no lock override, migrated
 
 	// screen_scaling = SCALE_NATIVE; // TODO: tmp
 }
 static void Config_readControls(void) {
-	Config_readControlsString(config.default_cfg);
-	Config_readControlsString(config.user_cfg);
+	Config_readControlsString(config.default_cfg, -1);
+	int binds_version = 0;
+	char value[256];
+	if (config.user_cfg && Config_getValue(config.user_cfg, CFG_BINDS_VERSION_KEY, value, NULL))
+		binds_version = Config_parseVersion(value);
+	Config_readControlsString(config.user_cfg, binds_version);
 }
 
 typedef struct ConfigBuffer {
@@ -2276,7 +2327,7 @@ static void ConfigBuffer_append(ConfigBuffer* buffer, const char* format, ...) {
 	va_end(args);
 }
 
-static void Config_write(int override) {
+static int Config_write(int override) {
 	char path[MAX_PATH];
 	char game_path[MAX_PATH];
 	Config_getPath(game_path, CONFIG_WRITE_GAME);
@@ -2288,6 +2339,7 @@ static void Config_write(int override) {
 	// Stamp FIRST, so a save that is truncated mid-write is never mistaken for a current one.
 	// This is what makes the migration one-shot: everything below is a deliberate choice now.
 	ConfigBuffer_append(&contents, "%s = %d\n", CFG_VERSION_KEY, CFG_VERSION);
+	ConfigBuffer_append(&contents, "%s = %d\n", CFG_BINDS_VERSION_KEY, CFG_BINDS_VERSION);
 
 	for (int i=0; config.frontend.options[i].key; i++) {
 		Option* option = &config.frontend.options[i];
@@ -2308,6 +2360,8 @@ static void Config_write(int override) {
 	}
 	for (int i=0; config.shortcuts[i].name; i++) {
 		ButtonMapping* mapping = &config.shortcuts[i];
+		// a brightness row that yielded is not saved: NONE on file would read back as the player's choice
+		if (i>=SHORTCUT_BRIGHTNESS_DOWN && i<=SHORTCUT_BRIGHTNESS_UP && brightness_yielded[i-SHORTCUT_BRIGHTNESS_DOWN]) continue;
 		int j = mapping->local + 1;
 		if (mapping->mod) j += LOCAL_BUTTON_COUNT;
 		ConfigBuffer_append(&contents, "bind %s = %s\n", mapping->name, button_labels[j]);
@@ -2317,15 +2371,153 @@ static void Config_write(int override) {
 	free(contents.data);
 	if (contents.failed) {
 		LOG_error("Error writing config: %s (%s)\n", path, strerror(errno));
-		return;
+		return -1;
 	}
 
 	// Keep the active game override until its replacement console config is durable.
 	if (!override && config.loaded==CONFIG_GAME && save_remove_file(game_path)) {
 		LOG_error("Error removing game config: %s (%s)\n", game_path, strerror(errno));
-		return;
+		return -1;
 	}
 	config.loaded = override ? CONFIG_GAME : CONFIG_CONSOLE;
+	return 0;
+}
+
+// One `key = value` line for Config_rewriteLines. value NULL: leave this key's lines as they are.
+typedef struct CfgLine {
+	const char* key;
+	const char* value;
+} CfgLine;
+// src (len bytes, any text) with every line whose key is in lines replaced by `key = value`, and
+// each key it lacks added at the end. Every other line is copied byte for byte, line endings and a
+// missing final newline included.
+static void Config_rewriteLines(const char* src, size_t len, const CfgLine* lines, int count, ConfigBuffer* out) {
+	unsigned char seen[64] = {0};
+	if (count > (int)sizeof(seen)) {
+		out->failed = 1;
+		return;
+	}
+	const char* end = src + len;
+	for (const char* line = src; line < end; ) {
+		const char* next = memchr(line, '\n', end - line);
+		next = next ? next + 1 : end;
+		const char* eq = NULL;
+		for (const char* c = line; c + 3 <= next; c++) {
+			if (c[0]==' ' && c[1]=='=' && c[2]==' ') { eq = c; break; }
+		}
+		int k = count;
+		if (eq) {
+			for (k=0; k<count; k++) {
+				if (lines[k].value && strlen(lines[k].key)==(size_t)(eq - line) && !memcmp(line, lines[k].key, eq - line)) break;
+			}
+		}
+		if (k<count) {
+			ConfigBuffer_append(out, "%s = %s\n", lines[k].key, lines[k].value);
+			seen[k] = 1;
+		}
+		else ConfigBuffer_append(out, "%.*s", (int)(next - line), line);
+		line = next;
+	}
+	for (int k=0; k<count; k++) {
+		if (!lines[k].value || seen[k]) continue;
+		if (out->size && out->data[out->size-1]!='\n') ConfigBuffer_append(out, "\n");
+		ConfigBuffer_append(out, "%s = %s\n", lines[k].key, lines[k].value);
+	}
+}
+// A shortcut pushed onto a button the target console plays with would fire in its games, or lose to
+// the control: leave that console's own line alone. Every `bind` line pushed is a shortcut (controls
+// are never pushed), so any other `bind` line in the target is one of its controls. A console never
+// saved has no control lines to check, and its controls default to the buttons of the same name, so
+// only MENU+ shortcuts go to it.
+static void Config_skipCollisions(const char* src, size_t len, CfgLine* lines, int count) {
+	for (int k=0; k<count; k++) {
+		if (!lines[k].value || strncmp(lines[k].key, "bind ", 5) || !strcmp(lines[k].value, "NONE")) continue;
+		int hit = 0;
+		if (!len) hit = strncmp(lines[k].value, "MENU+", 5)!=0;
+		const char* end = src + len;
+		for (const char* line = src; line < end && !hit; ) {
+			const char* next = memchr(line, '\n', end - line);
+			next = next ? next + 1 : end;
+			const char* eq = NULL;
+			for (const char* c = line; c + 3 <= next; c++) {
+				if (c[0]==' ' && c[1]=='=' && c[2]==' ') { eq = c; break; }
+			}
+			if (eq && eq - line > 5 && !strncmp(line, "bind ", 5)) {
+				int shortcut = 0; // a line for one of the pushed shortcuts is not a control
+				for (int j=0; j<count && !shortcut; j++) {
+					shortcut = strlen(lines[j].key)==(size_t)(eq - line) && !memcmp(line, lines[j].key, eq - line);
+				}
+				const char* v = eq + 3;
+				size_t vl = next - v;
+				while (vl && (v[vl-1]=='\n' || v[vl-1]=='\r')) vl--;
+				const char* colon = memchr(v, ':', vl); // a binding artifact, as Config_readControlsString ignores it
+				if (colon) vl = colon - v;
+				hit = !shortcut && strlen(lines[k].value)==vl && !memcmp(v, lines[k].value, vl);
+			}
+			line = next;
+		}
+		if (hit) {
+			LOG_info("not pushing %s = %s: the target console uses that button\n", lines[k].key, lines[k].value);
+			lines[k].value = NULL;
+		}
+	}
+}
+// Rewrite the lines in one cfg file and replace it atomically, so a failure leaves the old file
+// whole. A file that is not there is created, unless must_exist. Returns 0 on success.
+static int Config_pushFile(const char* path, const CfgLine* pushed, int count, int must_exist) {
+	CfgLine lines[64];
+	if (count > (int)(sizeof(lines)/sizeof(lines[0]))) return -1;
+	memcpy(lines, pushed, count * sizeof(lines[0]));
+	char* src = NULL;
+	size_t size = 0;
+	struct stat st;
+	if (!stat(path, &st)) {
+		src = malloc((size_t)st.st_size + 1);
+		// a short read must never become a short rewrite, so a file that changed size fails too
+		if (!src || save_read_file(path, src, (size_t)st.st_size, 0, &size)) {
+			LOG_error("Error reading config: %s (%s)\n", path, strerror(errno));
+			free(src);
+			return -1;
+		}
+	}
+	else if (errno!=ENOENT || must_exist) {
+		LOG_error("Error reading config: %s (%s)\n", path, strerror(errno));
+		return -1;
+	}
+	Config_skipCollisions(src ? src : "", src ? size : 0, lines, count);
+	ConfigBuffer contents = {};
+	Config_rewriteLines(src ? src : "", size, lines, count, &contents);
+	free(src);
+	if (!contents.failed && save_write_atomic(path, contents.data ? contents.data : "", contents.size)) contents.failed = 1;
+	free(contents.data);
+	if (contents.failed) {
+		LOG_error("Error writing config: %s (%s)\n", path, strerror(errno));
+		return -1;
+	}
+	LOG_info("pushed global settings to: %s\n", path);
+	return 0;
+}
+// The global-owned settings as they are now. A Frontend option locked on this console is left out
+// (value NULL): its value is the pak's, not the player's, so it is not theirs to spread. keys holds
+// the shortcut line keys. Returns the number of lines.
+#define CFG_GLOBAL_LINES (FE_OPT_COUNT + SHORTCUT_COUNT)
+static int Config_globalLines(CfgLine* lines, char keys[SHORTCUT_COUNT][64]) {
+	int n = 0;
+	for (int i=0; config.frontend.options[i].key; i++) {
+		Option* option = &config.frontend.options[i];
+		if (!Config_isGlobalOption(i)) continue;
+		lines[n++] = (CfgLine){ option->key, option->lock ? NULL : option->values[option->value] };
+	}
+	for (int i=0; config.shortcuts[i].name; i++) {
+		ButtonMapping* mapping = &config.shortcuts[i];
+		int j = mapping->local + 1;
+		if (mapping->mod) j += LOCAL_BUTTON_COUNT;
+		snprintf(keys[i], 64, "bind %s", mapping->name);
+		// a brightness row that only yielded to this console's bindings is not the player's choice either
+		int yielded = i>=SHORTCUT_BRIGHTNESS_DOWN && i<=SHORTCUT_BRIGHTNESS_UP && brightness_yielded[i-SHORTCUT_BRIGHTNESS_DOWN];
+		lines[n++] = (CfgLine){ keys[i], yielded ? NULL : button_labels[j] };
+	}
+	return n;
 }
 static void Config_restore(void) {
 	char path[MAX_PATH];
@@ -3076,7 +3268,7 @@ static bool environment_callback(unsigned cmd, void *data) { // copied from pico
 	case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS: { /* 11 */
 		// puts("RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS\n");
 		Input_init((const struct retro_input_descriptor *)data);
-		return false;
+		return true; // we do consume them; false tells a core the frontend ignored its descriptors
 	} break;
 	case RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE: { /* 13 */
 		const struct retro_disk_control_callback *var =
@@ -4832,6 +5024,7 @@ static struct {
 	char bmp_path[MAX_PATH];
 	char txt_path[MAX_PATH];
 	char txn_path[MAX_PATH+8];
+	time_t save_mtime; // when the shown slot was saved, 0 for none
 	int disc;
 	int total_discs;
 	int slot;
@@ -4986,6 +5179,7 @@ typedef struct MenuList {
 	MenuItem* items;
 	MenuList_callback_t on_confirm;
 	MenuList_callback_t on_change;
+	char** hints; // button hint pairs for the bottom right, NULL for none; desc then sits above them
 } MenuList;
 
 static int Menu_message(char* message, char** pairs) {
@@ -5386,6 +5580,7 @@ static int OptionShortcuts_unbind(MenuList* list, int i) {
 	ButtonMapping* button = &config.shortcuts[item->id];
 	button->local = -1;
 	button->mod = 0;
+	if (item->id>=SHORTCUT_BRIGHTNESS_DOWN && item->id<=SHORTCUT_BRIGHTNESS_UP) brightness_yielded[item->id-SHORTCUT_BRIGHTNESS_DOWN] = 0;
 	return MENU_CALLBACK_NOP;
 }
 static MenuList OptionShortcuts_menu = {
@@ -5433,18 +5628,190 @@ static int OptionShortcuts_openMenu(MenuList* list, int i) {
 	return MENU_CALLBACK_NOP;
 }
 
+// Save for console: when other consoles have games on the card, a checklist with this console first and
+// Yes, the others No. A saves this console as always (when Yes) and copies the shortcuts and the
+// global-owned Frontend options into each other console set to Yes. B writes nothing.
+#define SAVE_ALL_MAX 128
+static char* SaveAll_labels[] = { "No", "Yes", NULL }; // each row asks: save to this console?
+#define SAVE_ALL_NAME 24 // fits beside No/Yes on a 640x480 screen
+typedef struct SaveAllConsole {
+	char dir[256]; // config dir in USERDATA_PATH, eg. GB-gambatte
+	char name[64];
+} SaveAllConsole;
+static int SaveAll_confirmed;
+static int SaveAll_onConfirm(MenuList* list, int i) {
+	SaveAll_confirmed = 1;
+	return MENU_CALLBACK_EXIT;
+}
+static MenuList SaveAll_menu = {
+	.type = MENU_VAR,
+	.desc = "Consoles set to Yes get the shortcuts and screen settings.", // one line: the hints sit below it
+	.on_confirm = SaveAll_onConfirm,
+	.hints = (char*[]){ "B","BACK", "A","SAVE", NULL },
+	.items = NULL,
+};
+static int SaveAll_compare(const void* a, const void* b) {
+	return strcasecmp(((SaveAllConsole*)a)->name, ((SaveAllConsole*)b)->name);
+}
+// The config dir of the console a Roms folder opens, eg. "Game Boy (GB)" -> GB-gambatte, from the
+// core its pak starts minarch with. Returns 0 when the folder has no games or no minarch pak.
+static int SaveAll_dir(char* folder, char* dir, size_t size) {
+	char path[MAX_PATH];
+	int n = snprintf(path, sizeof(path), ROMS_PATH "/%s", folder);
+	if (n<0 || n>=(int)sizeof(path)) return 0;
+	int has = 0;
+	DIR* games = opendir(path);
+	struct dirent* entry;
+	while (games && !has && (entry = readdir(games))) has = !hide(entry->d_name);
+	if (games) closedir(games);
+	if (!has) return 0;
+
+	char tag[MAX_PATH];
+	getEmuName(folder, tag);
+	getEmuPath(tag, path);
+	char* launch = exists(path) ? allocFile(path) : NULL;
+	if (!launch) return 0;
+	char* exe = containsString(launch, "minarch.elf") ? strstr(launch, "\nEMU_EXE=") : NULL;
+	n = 0;
+	if (exe) {
+		exe += strlen("\nEMU_EXE=");
+		while (exe[n] && !strchr(" \t\r\n\"#;", exe[n])) n++;
+	}
+	if (n) n = snprintf(dir, size, "%s-%.*s", tag, n, exe) < (int)size;
+	free(launch);
+	return n;
+}
+// As the launcher names the console: "Game Boy (GB)" -> Game Boy.
+static void SaveAll_name(SaveAllConsole* console, char* folder) {
+	char name[256];
+	getDisplayName(folder, name);
+	char* trimmed = name;
+	trimSortingMeta(&trimmed);
+	if (strlen(trimmed) > SAVE_ALL_NAME) {
+		int cut = SAVE_ALL_NAME - 3;
+		while (cut>0 && (trimmed[cut] & 0xC0)==0x80) cut--; // never split a UTF-8 character
+		strcpy(trimmed + cut, "...");
+	}
+	snprintf(console->name, sizeof(console->name), "%s", trimmed);
+}
+// Returns the message to show, or NULL when the player backed out.
+static char* SaveAll_run(void) {
+	static char message[128];
+	char suffix[64] = {0};
+	if (config.device_tag) snprintf(suffix, sizeof(suffix), "-%s", config.device_tag);
+	char path[MAX_PATH];
+	char* self = strrchr(core.config_dir, '/');
+	self = self ? self+1 : core.config_dir;
+
+	// row 0 is this console, the rest every other console with games on the card
+	SaveAllConsole* consoles = calloc(SAVE_ALL_MAX, sizeof(SaveAllConsole));
+	if (!consoles) return "Could not save.";
+	snprintf(consoles[0].dir, sizeof(consoles[0].dir), "%s", self);
+	SaveAll_name(&consoles[0], self);
+	int count = 1;
+	DIR* roms = opendir(ROMS_PATH);
+	struct dirent* entry;
+	while (roms && count<SAVE_ALL_MAX && (entry = readdir(roms))) {
+		if (hide(entry->d_name)) continue;
+		SaveAllConsole* console = &consoles[count];
+		if (!SaveAll_dir(entry->d_name, console->dir, sizeof(console->dir))) continue;
+		int row = 0;
+		while (row<count && !exactMatch(consoles[row].dir, console->dir)) row++;
+		if (row==0) SaveAll_name(&consoles[0], entry->d_name);
+		if (row<count) continue; // this console, or a second folder for one already listed
+		SaveAll_name(console, entry->d_name);
+		count++;
+	}
+	if (roms) closedir(roms);
+	// two cores for one console: tell them apart by core
+	char shared[SAVE_ALL_MAX] = {0};
+	for (int i=0; i<count; i++) {
+		for (int j=0; j<count && !shared[i]; j++) shared[i] = i!=j && !strcmp(consoles[i].name, consoles[j].name);
+	}
+	for (int i=0; i<count; i++) {
+		char* core_name = strchr(consoles[i].dir, '-');
+		size_t len = strlen(consoles[i].name);
+		if (shared[i] && core_name) snprintf(consoles[i].name + len, sizeof(consoles[i].name) - len, " (%s)", core_name+1);
+	}
+	qsort(consoles+1, count-1, sizeof(SaveAllConsole), SaveAll_compare);
+
+	MenuItem* items = calloc(count+1, sizeof(MenuItem));
+	if (!items) {
+		free(consoles);
+		return "Could not save.";
+	}
+	for (int i=0; i<count; i++) {
+		items[i].name = consoles[i].name;
+		items[i].values = SaveAll_labels;
+		items[i].value = i==0;
+	}
+	if (count>1) { // no other console yet: nothing to pick, save right away
+		SaveAll_confirmed = 0;
+		SaveAll_menu.items = items;
+		SaveAll_menu.max_width = 0; // the names differ from last time
+		Menu_options(&SaveAll_menu);
+		SaveAll_menu.items = NULL;
+		if (!SaveAll_confirmed) {
+			free(items);
+			free(consoles);
+			return NULL;
+		}
+	}
+
+	CfgLine lines[CFG_GLOBAL_LINES + 1];
+	char keys[SHORTCUT_COUNT][64];
+	int n = Config_globalLines(lines, keys);
+	char version[16];
+	snprintf(version, sizeof(version), "%d", CFG_VERSION);
+	lines[n] = (CfgLine){ CFG_VERSION_KEY, version };
+	// An older saved cfg keeps its own stamp unless the push replaces every key the migration could
+	// drop: then it is stamped current, or the next launch would migrate the pushed value away.
+	int stamp = 1;
+	for (int i=0; cfg_stale_keys[i].key; i++) {
+		int pushed = 0;
+		for (int j=0; j<n; j++) if (lines[j].value && !strcmp(lines[j].key, cfg_stale_keys[i].key)) pushed = 1;
+		if (!pushed) stamp = 0;
+	}
+
+	int files = 0;
+	int failed = 0;
+	if (items[0].value) {
+		files++;
+		if (Config_write(CONFIG_WRITE_ALL)) failed++;
+	}
+	for (int i=1; i<count; i++) {
+		if (!items[i].value) continue;
+		files++;
+		snprintf(path, sizeof(path), USERDATA_PATH "/%s", consoles[i].dir);
+		mkdir_p(path); // a console never played has no folder yet
+		snprintf(path, sizeof(path), USERDATA_PATH "/%s/minarch%s.cfg", consoles[i].dir, suffix);
+		if (Config_pushFile(path, lines, (stamp || !exists(path)) ? n+1 : n, 0)) failed++;
+	}
+	free(items);
+	free(consoles);
+
+	if (!files) return "Nothing to save:\nevery console is Off.";
+	if (failed && files==1) return "Could not save.";
+	if (failed) {
+		snprintf(message, sizeof(message), "Could not save %i of %i consoles.\nThe rest were saved.", failed, files);
+		return message;
+	}
+	if (files==1) return "Saved for console.";
+	snprintf(message, sizeof(message), "Saved for %i consoles.", files);
+	return message;
+}
+
 static void OptionSaveChanges_updateDesc(void);
 static int OptionSaveChanges_onConfirm(MenuList* list, int i) {
 	char* message;
 	switch (i) {
 		case 0: {
-			Config_write(CONFIG_WRITE_ALL);
-			message = "Saved for console.";
+			message = SaveAll_run();
+			if (!message) return MENU_CALLBACK_NOP; // backed out of the checklist: nothing written
 			break;
 		}
 		case 1: {
-			Config_write(CONFIG_WRITE_GAME);
-			message = "Saved for game.";
+			message = Config_write(CONFIG_WRITE_GAME) ? "Could not save." : "Saved for game.";
 			break;
 		}
 		default: {
@@ -5863,12 +6230,13 @@ static int Menu_options(MenuList* list) {
 			
 			if (!desc && list->desc) desc = list->desc;
 			
+			if (list->hints) GFX_blitButtonGroup(list->hints, 1, screen, 1);
 			if (desc) {
 				int w,h;
 				GFX_sizeText(font.tiny, desc, SCALE1(12), &w,&h);
 				GFX_blitText(font.tiny, desc, SCALE1(12), COLOR_WHITE, screen, &(SDL_Rect){
 					(screen->w - w) / 2,
-					screen->h - SCALE1(PADDING) - h,
+					screen->h - SCALE1(PADDING + (list->hints ? PILL_SIZE + 2 : 0)) - h,
 					w,h
 				});
 			}
@@ -5898,20 +6266,11 @@ static void Menu_dim(SDL_Surface* dst) {
 		for (int x = 0; x < dst->w; x++)
 			d[x] = (d[x] >> 1) & 0x7BEF; // halve R,G,B in place (565)
 }
-static void Menu_scale(SDL_Surface* src, SDL_Surface* dst) {
-	// LOG_info("Menu_scale src: %ix%i dst: %ix%i\n", src->w,src->h,dst->w,dst->h);
-	
-	uint16_t* s = src->pixels;
-	uint16_t* d = dst->pixels;
-	
-	int sw = src->w;
-	int sh = src->h;
-	int sp = src->pitch / FIXED_BPP;
-	
-	int dw = dst->w;
-	int dh = dst->h;
-	int dp = dst->pitch / FIXED_BPP;
-	
+// Where the game lands in a dw x dh surface in the current scaling mode: the same pixels the live game
+// occupies, halved for the Save/Load preview. *sw and *sh start as the source size; some modes crop them.
+static SDL_Rect Menu_scaleRect(int dw, int dh, int* sw_io, int* sh_io) {
+	int sw = *sw_io;
+	int sh = *sh_io;
 	int rx = 0;
 	int ry = 0;
 	int rw = dw;
@@ -6009,6 +6368,25 @@ static void Menu_scale(SDL_Surface* src, SDL_Surface* dst) {
 		rh = renderer.dst_h * dh / DEVICE_HEIGHT;
 	}
 #endif
+	*sw_io = sw;
+	*sh_io = sh;
+	return (SDL_Rect){rx,ry,rw,rh};
+}
+static void Menu_scale(SDL_Surface* src, SDL_Surface* dst, SDL_Rect* out) {
+	uint16_t* s = src->pixels;
+	uint16_t* d = dst->pixels;
+
+	int sw = src->w;
+	int sh = src->h;
+	int sp = src->pitch / FIXED_BPP;
+
+	int dw = dst->w;
+	int dh = dst->h;
+	int dp = dst->pitch / FIXED_BPP;
+
+	SDL_Rect r = Menu_scaleRect(dw, dh, &sw, &sh);
+	int rx = r.x, ry = r.y, rw = r.w, rh = r.h;
+	if (out) *out = r;
 	// The menu backdrop rect is computed as upstream does unless the effect path above
 	// already supplied a final-resolution rect.
 	// It must land on renderer.dst_x/dst_y at src*scale: the same pixels the live game occupies.
@@ -6055,9 +6433,40 @@ static void Menu_scale(SDL_Surface* src, SDL_Surface* dst) {
 	// LOG_info("successful\n");
 }
 
+static void Menu_loadPreview(int slot, SDL_Surface** previews, int* tried) { // scaled into a half screen surface, once
+	if (tried[slot]) return;
+	tried[slot] = 1;
+	char bmp_path[MAX_PATH];
+	snprintf(bmp_path, sizeof(bmp_path), "%s/%s.%d.bmp", menu.minui_dir, game.name, slot);
+	if (!exists(bmp_path)) return;
+	SDL_Surface* bmp = IMG_Load(bmp_path);
+	SDL_Surface* raw_preview = bmp ? SDL_ConvertSurface(bmp, screen->format, SDL_SWSURFACE) : NULL;
+	SDL_Surface* preview = raw_preview ? SDL_CreateRGBSurface(SDL_SWSURFACE,DEVICE_WIDTH/2,DEVICE_HEIGHT/2,FIXED_DEPTH,RGBA_MASK_565) : NULL;
+	if (preview) {
+		SDL_FillRect(preview, NULL, 0);
+		SDL_Rect game;
+		Menu_scale(raw_preview, preview, &game);
+		// hug the game: keep only its rect, so the window takes the game's shape with no black bars inside
+		SDL_Rect clip = {0,0,preview->w,preview->h};
+		SDL_Rect fit;
+		if (SDL_IntersectRect(&game, &clip, &fit) && (fit.w<preview->w || fit.h<preview->h)) {
+			SDL_Surface* hug = SDL_CreateRGBSurface(SDL_SWSURFACE,fit.w,fit.h,FIXED_DEPTH,RGBA_MASK_565);
+			if (hug) {
+				SDL_BlitSurface(preview, &fit, hug, NULL);
+				SDL_FreeSurface(preview);
+				preview = hug;
+			}
+		}
+		previews[slot] = preview;
+	}
+	else LOG_error("Unable to load state preview: %s (%s)\n", bmp_path, SDL_GetError());
+	if (raw_preview) SDL_FreeSurface(raw_preview);
+	if (bmp) SDL_FreeSurface(bmp);
+}
 static void Menu_initState(void) {
 	if (exists(menu.slot_path)) menu.slot = getInt(menu.slot_path);
 	if (menu.slot==8) menu.slot = 0;
+	if (menu.slot<0 || menu.slot>=MENU_SLOT_COUNT) menu.slot = 0; // a corrupt pointer would index past the preview cache
 	
 	menu.save_exists = 0;
 	menu.preview_exists = 0;
@@ -6078,10 +6487,27 @@ static void Menu_updateState(void) {
 	snprintf(menu.txn_path, sizeof(menu.txn_path), "%s.txn", save_path);
 	
 	menu.save_exists = exists(save_path) && !exists(menu.txn_path);
+	struct stat st;
+	menu.save_mtime = menu.save_exists && stat(save_path, &st)==0 ? st.st_mtime : 0;
 	menu.preview_exists = menu.save_exists && exists(menu.bmp_path);
 
 	// LOG_info("save_path: %s (%i)\n", save_path, menu.save_exists);
 	// LOG_info("bmp_path: %s txt_path: %s (%i)\n", menu.bmp_path, menu.txt_path, menu.preview_exists);
+}
+// The preview holds the core's raw frame, whose pixels are often not square (PS1 512x240 shows as 4:3).
+// Record the display shape in the BMP's own pixel density fields (biXPelsPerMeter/biYPelsPerMeter,
+// which SDL writes as 0) so the launcher's Quick Load can draw it at the right aspect.
+static void State_markPreviewAspect(const char* path, int w, int h) {
+	double a = core.aspect_ratio;
+	if (a<=0 || w<=0 || h<=0) return;
+	int32_t xp = (int32_t)(10000.0 * w / (h * a) + 0.5), yp = 10000;
+	if (xp<=0) return;
+	uint8_t le[8] = { xp, xp>>8, xp>>16, xp>>24, yp, yp>>8, yp>>16, yp>>24 };
+	FILE* f = fopen(path, "r+b");
+	if (!f) return;
+	char bm[2];
+	if (fread(bm, 1, 2, f)==2 && bm[0]=='B' && bm[1]=='M' && fseek(f, 38, SEEK_SET)==0) fwrite(le, 1, 8, f);
+	fclose(f);
 }
 static int Menu_saveState(void) {
 	// LOG_info("Menu_saveState\n");
@@ -6130,6 +6556,7 @@ static int Menu_saveState(void) {
 		SDL_RWops* out = SDL_RWFromFile(menu.bmp_path, "wb");
 		if (!out || SDL_SaveBMP_RW(bitmap, out, 1))
 			LOG_error("Error writing state preview: %s (%s)\n", menu.bmp_path, SDL_GetError());
+		else State_markPreviewAspect(menu.bmp_path, bitmap->w, bitmap->h);
 		if (bitmap!=menu.bitmap) SDL_FreeSurface(bitmap);
 	}
 	else LOG_error("Error creating state preview (%s)\n", SDL_GetError());
@@ -6252,7 +6679,7 @@ static void Menu_loop(void) {
 	// LOG_info("Menu_loop:menu.bitmap %ix%i\n", menu.bitmap->w,menu.bitmap->h);
 	
 	SDL_Surface* backing = SDL_CreateRGBSurface(SDL_SWSURFACE,DEVICE_WIDTH,DEVICE_HEIGHT,FIXED_DEPTH,RGBA_MASK_565); 
-	Menu_scale(menu.bitmap, backing);
+	Menu_scale(menu.bitmap, backing, NULL);
 	Menu_dim(backing); // the dim IS the backdrop; see Menu_dim for why the overlay blit is gone
 	
 	int restore_w = screen->w;
@@ -6313,9 +6740,10 @@ static void Menu_loop(void) {
 	int ignore_menu = 0;
 	int menu_start = 0;
 	
-	SDL_Surface* preview = SDL_CreateRGBSurface(SDL_SWSURFACE,DEVICE_WIDTH/2,DEVICE_HEIGHT/2,FIXED_DEPTH,RGBA_MASK_565);
-	int preview_slot = -1;
-	int preview_valid = 0;
+	// Every slot's preview is scaled once and kept until the menu closes: the shown slot loads when it is needed,
+	// the others one per idle frame, nearest first, so left/right is a blit instead of a load (20-350 ms on the Miyoo)
+	SDL_Surface* previews[MENU_SLOT_COUNT] = {0};
+	int preview_tried[MENU_SLOT_COUNT] = {0};
 	
 	while (show_menu) {
 		GFX_startFrame();
@@ -6362,6 +6790,7 @@ static void Menu_loop(void) {
 		
 		if (dirty && (selected==ITEM_SAVE || selected==ITEM_LOAD)) {
 			Menu_updateState();
+			if (menu.preview_exists) Menu_loadPreview(menu.slot, previews, preview_tried);
 		}
 		
 		// Favorites: Y here favorites or unfavorites THE GAME BEING PLAYED (Dan, 2026-09-16). Doing it
@@ -6393,6 +6822,10 @@ static void Menu_loop(void) {
 				break;
 				
 				case ITEM_SAVE: {
+					// a failed save may still have replaced the preview: load it again if the menu stays
+					if (previews[menu.slot]) SDL_FreeSurface(previews[menu.slot]);
+					previews[menu.slot] = NULL;
+					preview_tried[menu.slot] = 0;
 					if (Menu_saveState()) {
 						status = STATUS_SAVE;
 						show_menu = 0;
@@ -6424,8 +6857,15 @@ static void Menu_loop(void) {
 							screen = GFX_resize(DEVICE_WIDTH,DEVICE_HEIGHT,DEVICE_PITCH);
 						
 							SDL_FillRect(backing, NULL, 0);
-							Menu_scale(menu.bitmap, backing);
+							Menu_scale(menu.bitmap, backing, NULL);
 							Menu_dim(backing);
+
+							// the cached previews were scaled for the old mode: load them again
+							for (int i=0; i<MENU_SLOT_COUNT; i++) {
+								if (previews[i]) SDL_FreeSurface(previews[i]);
+								previews[i] = NULL;
+								preview_tried[i] = 0;
+							}
 						}
 						dirty = 1;
 					}
@@ -6563,52 +7003,54 @@ static void Menu_loop(void) {
 				// unscaled
 				int hw = DEVICE_WIDTH / 2;
 				int hh = DEVICE_HEIGHT / 2;
-				int pw = hw + SCALE1(WINDOW_RADIUS*2);
-				int ph = hh + SCALE1(WINDOW_RADIUS*2 + PAGINATION_HEIGHT + WINDOW_RADIUS);
-				ox = DEVICE_WIDTH - pw - SCALE1(PADDING);
-				oy = (DEVICE_HEIGHT - ph) / 2;
-				
+				int r = SCALE1(WINDOW_RADIUS);
+				int dots = SCALE1(15*MENU_SLOT_COUNT);
+				// the window hugs the preview, like the launcher's Quick Load Menu; a slot without one
+				// takes the game's shape in the current scaling mode
+				SDL_Surface* preview = menu.preview_exists ? previews[menu.slot] : NULL;
+				int bw, bh;
+				if (preview) { bw = preview->w; bh = preview->h; }
+				else {
+					int sw = renderer.true_w, sh = renderer.true_h;
+					SDL_Rect game = Menu_scaleRect(hw, hh, &sw, &sh);
+					bw = game.w>0 && game.w<=hw ? game.w : hw;
+					bh = game.h>0 && game.h<=hh ? game.h : hh;
+				}
+				int pw = (MAX(bw, dots)) + r*2; // MAX has no outer parentheses
+				int ph = bh + SCALE1(WINDOW_RADIUS*2 + PAGINATION_HEIGHT + WINDOW_RADIUS);
+				// centered where the full size window sat, and with the age line under it, shown or not
+				ox = DEVICE_WIDTH - SCALE1(PADDING) - (hw + r*2)/2 - pw/2;
+				oy = (DEVICE_HEIGHT - ph - SCALE1(4) - TTF_FontHeight(font.small)) / 2;
+
 				// window
 				GFX_blitRect(ASSET_STATE_BG, screen, &(SDL_Rect){ox,oy,pw,ph});
-				ox += SCALE1(WINDOW_RADIUS);
-				oy += SCALE1(WINDOW_RADIUS);
-				
-				int preview_ready = 0;
-				if (preview && menu.preview_exists) { // has save, has preview
-					if (preview_slot != menu.slot) {
-						preview_slot = menu.slot;
-						preview_valid = 0;
-						SDL_Surface* bmp = IMG_Load(menu.bmp_path);
-						SDL_Surface* raw_preview = bmp
-							? SDL_ConvertSurface(bmp, screen->format, SDL_SWSURFACE)
-							: NULL;
-						if (raw_preview) {
-							SDL_FillRect(preview, NULL, 0);
-							Menu_scale(raw_preview, preview);
-							preview_valid = 1;
-						}
-						else LOG_error("Unable to load state preview: %s (%s)\n", menu.bmp_path, SDL_GetError());
-						if (raw_preview) SDL_FreeSurface(raw_preview);
-						if (bmp) SDL_FreeSurface(bmp);
-					}
-					if (preview_valid) {
-						SDL_BlitSurface(preview, NULL, screen, &(SDL_Rect){ox,oy});
-						preview_ready = 1;
+				SDL_Rect box = {ox+(pw-bw)/2, oy+r, bw, bh};
+				if (preview) SDL_BlitSurface(preview, NULL, screen, &(SDL_Rect){box.x,box.y});
+				else {
+					SDL_FillRect(screen, &box, 0);
+					if (menu.save_exists) GFX_blitMessage(font.large, "No Preview", screen, &box);
+					else GFX_blitMessage(font.large, "Empty Slot", screen, &box);
+				}
+
+				// how long ago this slot was saved, under the window as in the launcher's Quick Load Menu,
+				// kept clear of the button hints
+				char age[32];
+				if (menu.save_mtime && formatAge(menu.save_mtime, time(NULL), age, sizeof(age))) {
+					SDL_Surface* label = TTF_RenderUTF8_Blended(font.small, age, COLOR_WHITE);
+					if (label) {
+						int ly = oy + ph + SCALE1(4);
+						int lmax = screen->h - SCALE1(PADDING + PILL_SIZE) - SCALE1(2) - label->h;
+						SDL_BlitSurface(label, NULL, screen, &(SDL_Rect){ox + (pw-label->w)/2, MIN(ly, lmax)});
+						SDL_FreeSurface(label);
 					}
 				}
-				if (!preview_ready) {
-					SDL_Rect preview_rect = {ox,oy,hw,hh};
-					SDL_FillRect(screen, &preview_rect, 0);
-					if (menu.save_exists) GFX_blitMessage(font.large, "No Preview", screen, &preview_rect);
-					else GFX_blitMessage(font.large, "Empty Slot", screen, &preview_rect);
-				}
-				
+
 				// pagination
-				ox += (pw-SCALE1(15*MENU_SLOT_COUNT))/2;
-				oy += hh+SCALE1(WINDOW_RADIUS);
+				int px = ox + r + (pw - dots)/2;
+				int py = box.y + bh + r;
 				for (int i=0; i<MENU_SLOT_COUNT; i++) {
-					if (i==menu.slot)GFX_blitAsset(ASSET_PAGE, NULL, screen, &(SDL_Rect){ox+SCALE1(i*15),oy});
-					else GFX_blitAsset(ASSET_DOT, NULL, screen, &(SDL_Rect){ox+SCALE1(i*15)+4,oy+SCALE1(2)});
+					if (i==menu.slot)GFX_blitAsset(ASSET_PAGE, NULL, screen, &(SDL_Rect){px+SCALE1(i*15),py});
+					else GFX_blitAsset(ASSET_DOT, NULL, screen, &(SDL_Rect){px+SCALE1(i*15)+4,py+SCALE1(2)});
 				}
 			}
 
@@ -6620,11 +7062,22 @@ static void Menu_loop(void) {
 			}
 			dirty = 0;
 		}
-		else GFX_sync();
+		else {
+			// idle frame: preload one more slot's preview while Save or Load is selected
+			if (selected==ITEM_SAVE || selected==ITEM_LOAD) {
+				for (int d=1; d<MENU_SLOT_COUNT; d++) {
+					int slot = (menu.slot + (d&1 ? (d+1)/2 : MENU_SLOT_COUNT-d/2)) % MENU_SLOT_COUNT;
+					if (preview_tried[slot]) continue;
+					Menu_loadPreview(slot, previews, preview_tried);
+					break;
+				}
+			}
+			GFX_sync();
+		}
 		hdmimon();
 	}
 	
-	SDL_FreeSurface(preview);
+	for (int i=0; i<MENU_SLOT_COUNT; i++) if (previews[i]) SDL_FreeSurface(previews[i]);
 	
 	PAD_reset();
 

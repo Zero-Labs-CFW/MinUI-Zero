@@ -12,6 +12,31 @@
 #include "defines.h"
 #include "utils.h"
 
+#define AGE_CLOCK_SET 1704067200 // 2024-01-01: a clock or file time before this was never set (an original Miyoo Mini has no RTC, a backup cell can die)
+int formatAge(time_t t, time_t now, char* out, size_t size) {
+	if (now<AGE_CLOCK_SET || t<AGE_CLOCK_SET || t>now+60) return 0;
+	struct tm then, today;
+	localtime_r(&t, &then);
+	localtime_r(&now, &today);
+	struct tm a = then, b = today; // calendar days apart, counted between midnights
+	a.tm_hour = a.tm_min = a.tm_sec = 0; a.tm_isdst = -1;
+	b.tm_hour = b.tm_min = b.tm_sec = 0; b.tm_isdst = -1;
+	long days = (long)((difftime(mktime(&b), mktime(&a)) + 43200) / 86400);
+	long age = (long)(now - t);
+	if (age<60) snprintf(out, size, "Just now");
+	else if (age<3600) snprintf(out, size, "%ld min ago", age/60);
+	else if (days==0 || age<6*3600) snprintf(out, size, "%ld hr ago", age/3600);
+	else if (days==1) snprintf(out, size, "Yesterday");
+	else if (days<7) snprintf(out, size, "%ld days ago", days);
+	else {
+		char month[8];
+		strftime(month, sizeof(month), "%b", &then);
+		if (then.tm_year==today.tm_year) snprintf(out, size, "%s %d", month, then.tm_mday);
+		else snprintf(out, size, "%s %d, %d", month, then.tm_mday, then.tm_year+1900);
+	}
+	return 1;
+}
+
 ///////////////////////////////////////
 
 int prefixMatch(char* pre, char* str) {

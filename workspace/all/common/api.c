@@ -938,16 +938,19 @@ void GFX_blitRect(int asset, SDL_Surface* dst, SDL_Rect* dst_rect) {
 	int c = asset_rgbs[asset];
 	
 	SDL_Rect* rect = &asset_rects[asset];
+	// as in GFX_blitPill: an odd d (15 at the Miyoo Mini Plus 1.875x) gives its spare pixel to the right
+	// and bottom corners, or a one pixel gap shows between the fills and those corners
 	int d = rect->w;
 	int r = d / 2;
+	int rr = d - r;
 
 	GFX_blitAsset(asset, &(SDL_Rect){0,0,r,r}, dst, &(SDL_Rect){x,y});
 	SDL_FillRect(dst, &(SDL_Rect){x+r,y,w-d,r}, c);
-	GFX_blitAsset(asset, &(SDL_Rect){r,0,r,r}, dst, &(SDL_Rect){x+w-r,y});
+	GFX_blitAsset(asset, &(SDL_Rect){r,0,rr,r}, dst, &(SDL_Rect){x+w-rr,y});
 	SDL_FillRect(dst, &(SDL_Rect){x,y+r,w,h-d}, c);
-	GFX_blitAsset(asset, &(SDL_Rect){0,r,r,r}, dst, &(SDL_Rect){x,y+h-r});
-	SDL_FillRect(dst, &(SDL_Rect){x+r,y+h-r,w-d,r}, c);
-	GFX_blitAsset(asset, &(SDL_Rect){r,r,r,r}, dst, &(SDL_Rect){x+w-r,y+h-r});
+	GFX_blitAsset(asset, &(SDL_Rect){0,r,r,rr}, dst, &(SDL_Rect){x,y+h-rr});
+	SDL_FillRect(dst, &(SDL_Rect){x+r,y+h-rr,w-d,rr}, c);
+	GFX_blitAsset(asset, &(SDL_Rect){r,r,rr,rr}, dst, &(SDL_Rect){x+w-rr,y+h-rr});
 }
 void GFX_blitBattery(SDL_Surface* dst, SDL_Rect* dst_rect) {
 	// LOG_info("dst: %p\n", dst);
@@ -2358,12 +2361,12 @@ void PAD_setAnalog(int neg_id,int pos_id,int value,int repeat_at) {
 	else { // not pressing
 		if (pad.is_pressed&neg) { // was pressing
 			pad.is_pressed 		&= ~neg; // unset
-			pad.just_repeated	&=  neg; // unset
+			pad.just_repeated	&= ~neg; // unset (was &= neg, from upstream: it cleared every other button instead)
 			pad.just_released	|=  neg; // set
 		}
 		if (pad.is_pressed&pos) { // was pressing
 			pad.is_pressed 		&= ~pos; // unset
-			pad.just_repeated	&=  pos; // unset
+			pad.just_repeated	&= ~pos; // unset (same)
 			pad.just_released	|=  pos; // set
 		}
 	}

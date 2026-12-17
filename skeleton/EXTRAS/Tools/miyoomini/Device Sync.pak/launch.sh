@@ -189,13 +189,19 @@ stay_off(){ [ "$DS_STAY" = 1 ] && rm -f /tmp/stay_awake; [ -n "$MUOS_INHIBIT_PID
 # >>> pure logic
 
 fmt_kb(){ if [ "$1" -ge 1048576 ]; then printf '%s.%s GB' "$(( $1 / 1048576 ))" "$(( ($1 % 1048576) * 10 / 1048576 ))"; elif [ "$1" -ge 1024 ]; then printf '%s MB' "$(( $1 / 1024 ))"; else printf '%s KB' "$1"; fi; }
-# <KB left> [KB/s measured]: the rate comes from the last ~60 s of the transfer (prog keeps samples); the old
-# fixed 1.2 MB/s said "6 h" for a copy that was moving at 3.2 MB/s (2026-09-22). Until 5 s of samples
+# <KB left> [KB/s measured]: the rate is the average over the whole transfer so far (prog keeps samples); the
+# old fixed 1.2 MB/s said "6 h" for a copy that was moving at 3.2 MB/s (2026-09-22). Until 5 s of samples
 # exist it falls back to that constant; a hint, never a promise.
 eta(){ r=${2:-0}; [ "$r" -gt 0 ] 2>/dev/null || r=1200
 	if [ "${1:-0}" -le "$r" ]; then printf 'moments'; return 0; fi
 	s=$(( $1 / r ))
 	if [ "$s" -lt 90 ]; then printf 'about a minute'; elif [ "$s" -lt 5400 ]; then printf 'about %s min' "$(( (s + 59) / 60 ))"; else printf 'about %s h' "$(( (s + 1799) / 3600 ))"; fi; }
+# <samples file of "epoch KB">: KB/s from the last sample before the first byte moved to the newest one (so a
+# wait before the copy starts is not counted), 0 until 5 s of progress exist. The
+# whole transfer, not a 60 s window: no samples land while a chunk unpacks, so a window that straddled the
+# pause saw a second or two of progress over a minute and the screen said "71 h left" at 0.8 MB/s (Brick to
+# RG35XX H, 2026-12-09). The unpack time is part of the copy, so the long average is also the honest one.
+rate_kbs(){ awk 'NR==1 { k0=$2 } $2==k0 { t0=$1 } { t1=$1; k1=$2 } END { if (NR && t1-t0 >= 5 && k1 > k0) printf "%d", (k1-k0)/(t1-t0); else print 0 }' "$1" 2>/dev/null </dev/null || printf 0; }
 # engine class -> the word the user sees, and the order the categories are listed in
 cat_label(){ case "$1" in
 	save) printf 'Saves' ;; rom) printf 'Games' ;; config) printf 'Game settings' ;;
@@ -514,6 +520,42 @@ hget_c(){ # <secs> <dst> <url>; 0 done, 1 deadline or stalled, 3 stopped by the 
 	done
 	if kill -0 "$wpid" 2>/dev/null; then kill -9 "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null; return 1; fi
 	wait "$wpid"; }
+# A bundle chunk STREAMED into staging: wget pipes straight into tar, so a chunk unpacks while it arrives.
+# Download-then-unpack wrote every bundle byte to the card twice (the chunk file, then the files in it) and
+# left the radio idle while each chunk unpacked (Brick to RG35XX H, 2026-12-09). Same URL, same bytes on the
+# wire, so a sender on any build serves it. There is no growing file to watch, so the bar and the stall rule
+# read the receiving interface's rx byte counter (<rx file>); the peer's few status polls stay far under the
+# 16 KB-per-second "still moving" line. A cut stream can leave its last file short in staging, which
+# resume-check refetches by size like any other partial (and a short file is a true prefix, so a big one
+# resumes by Range). rc 0 = wget AND tar both finished cleanly, 3 = stopped by the user, 1 = anything else.
+# x-prefixed names, never k/i/ck: no locals in busybox sh (see hget).
+hget_x(){ # <secs> <url> <rx counter file>
+	xs=$1; xf=$3; rm -f "$W/bx.pid" "$W/bx.rc"
+	# the subshell records wget's pid (so a stop can kill it even while it is blocked on a dead socket and
+	# would never hit SIGPIPE) and its status (so a cut download is not mistaken for a clean end)
+	# cat drains whatever follows the end of the archive, so tar closing early never fails a whole chunk
+	( wget -q -O - "$2" 2>/dev/null & echo $! > "$W/bx.pid"; wait $!; echo $? > "$W/bx.rc" ) | { tar -xf - -C "$STAGE" 2>/dev/null; xq=$?; cat > /dev/null; exit $xq; } &
+	xpid=$!
+	x0=$(cat "$xf" 2>/dev/null); xl=$x0; xck=0; xstall=0; PART_KB=0; HX_KB=0   # HX_KB outlives hx_kill: how much arrived
+	while kill -0 "$xpid" 2>/dev/null && [ "$xck" -lt "$xs" ]; do
+		stopped && { hx_kill; return 3; }
+		sleep 1; xck=$((xck+1))
+		xr=$(cat "$xf" 2>/dev/null); case "$xr" in ''|*[!0-9]*) xr=$xl ;; esac
+		# awk: byte counters overflow 32-bit shell math; ~4% of the bytes are TCP/WiFi framing (as the host's bar)
+		xv=$(awk -v a="$x0" -v l="$xl" -v b="$xr" 'BEGIN { k = (b - a) / 1024 * 25 / 26; if (k < 0) k = 0; printf "%d %d", k, (b - l < 16384) }')
+		PART_KB=${xv% *}; HX_KB=$PART_KB; xl=$xr
+		if [ "${xv#* }" = 1 ]; then xstall=$((xstall+1)); else xstall=0; fi
+		[ -n "${PLABEL:-}" ] && prog "$PLABEL"
+		[ "$xstall" -ge 30 ] && { hx_kill; return 1; }
+	done
+	if kill -0 "$xpid" 2>/dev/null; then hx_kill; return 1; fi   # deadline
+	wait "$xpid"; xt=$?
+	[ "$xt" = 0 ] && [ "$(cat "$W/bx.rc" 2>/dev/null)" = 0 ]; }
+hx_kill(){ # wget first: killing only tar leaves a wget blocked on a dead socket, and `wait` would hang on it
+	xi=0; xw=$(cat "$W/bx.pid" 2>/dev/null)
+	while [ -z "$xw" ] && [ "$xi" -lt "$NAPN" ]; do nap; xi=$((xi+1)); xw=$(cat "$W/bx.pid" 2>/dev/null); done
+	[ -n "$xw" ] && kill -9 "$xw" 2>/dev/null
+	kill -9 "$xpid" 2>/dev/null; wait "$xpid" 2>/dev/null; PART_KB=0; }
 
 # poll for a file the peer may still be writing (it builds its export while we build ours)
 fetch(){ i=0; while [ "$i" -lt "$3" ]; do
@@ -691,7 +733,7 @@ prog(){ PLABEL="$1"; shown=$(( ${DONE_KB:-0} + ${PART_KB:-0} )); [ "$shown" -gt 
 	# and froze the host mid-sync, B included (Brick Pro, 2026-09-22)
 	[ -n "${RATE_F:-}" ] || RATE_F="$W/rate"
 	pnow=$(now); printf '%s %s\n' "$pnow" "$shown" >> "$RATE_F" 2>/dev/null
-	rate=$(awk -v n="$pnow" '$1 >= n-60 && !f { t0=$1; k0=$2; f=1 } { t1=$1; k1=$2 } END { if (f && t1-t0 >= 5 && k1 > k0) printf "%d", (k1-k0)/(t1-t0); else print 0 }' "$RATE_F" 2>/dev/null </dev/null)
+	rate=$(rate_kbs "$RATE_F")
 	left=$((TOT_KB - shown)); [ "$left" -lt 0 ] && left=0   # per-file rounding can overshoot the total
 	# published for the other device: its "waiting for X to finish" can then show what X is doing
 	# only while THIS device is receiving (PROG_PUB, set in pull_plan): the host's own estimate of the joiner's
@@ -855,13 +897,55 @@ pull_plan(){ # <base url> <plan> <status label> : stage every planned file
 	if [ "$bn" -gt 1 ] && [ "${missing:-$bn}" -gt 20 ]; then
 		BT="$DS_DIR/bundle.tar"; rm -f "$BT"
 		bdl=$(( $(plan_kb "$2") / 50 + 40 ))     # assume >= 50 KB/s, plus slack: never shorter than the data
+		# stream each chunk into staging (hget_x) while the interface we receive on has a readable byte
+		# counter; from the first stream that does not end cleanly on, the old download-then-unpack below
+		# (a 404 past the last chunk lands there too and simply 404s once more, which ends the loop)
+		RXF="/sys/class/net/$STA_IF/statistics/rx_bytes"; [ "${ROLE:-}" = host ] && RXF="/sys/class/net/$AP_IF/statistics/rx_bytes"
+		BSTREAM=1; case "$(cat "$RXF" 2>/dev/null)" in ''|*[!0-9]*) BSTREAM=0 ;; esac
+		mkdir -p "$STAGE" 2>/dev/null
 		prog "$3"
-		k=1
+		k=1; ktry=0
 		while :; do
 			bu="$1/_dsync_bundle.tar"; [ "$k" -gt 1 ] && bu="$1/_dsync_bundle.tar.$k"
+			ktry=$((ktry+1)); [ "$ktry" = 1 ] && kpart=0   # a retry keeps knowing the chunk exists
+			if [ "$BSTREAM" = 1 ]; then
+				hget_x "$bdl" "$bu" "$RXF"; hrc=$?
+				[ "$hrc" = 3 ] && { stop_ui; dbg "pull: stopped by user during bundle $k"; return 2; }
+				if [ "$hrc" = 0 ]; then
+					PULL_BUNDLED=1; dbg "pull: bundle $k streamed into staging, about $PART_KB KB"
+					DONE_KB=$((DONE_KB + PART_KB)); PART_KB=0; prog "$3"
+					k=$((k+1)); ktry=0; [ "$k" -le 64 ] || break; continue
+				fi
+				dbg "pull: bundle $k did not stream cleanly (about ${HX_KB:-0} KB arrived, or there is no chunk $k), fetching it whole"
+				BSTREAM=0; PART_KB=0
+				# over 1 MB in means the chunk exists and the link broke (the peer's status polls are a few KB)
+				[ "${HX_KB:-0}" -gt 1024 ] 2>/dev/null && kpart=1
+			fi
 			hget_c "$bdl" "$BT" "$bu"; hrc=$?
 			[ "$hrc" = 3 ] && { rm -f "$BT"; stop_ui; dbg "pull: stopped by user during bundle $k"; return 2; }
-			[ "$hrc" = 0 ] && [ -s "$BT" ] || break
+			if [ "$hrc" != 0 ] || [ ! -s "$BT" ]; then
+				# ONE cut chunk used to send the WHOLE rest of the plan file by file: the H's resumed run broke on
+				# bundle 1 and crawled to 69 of 908 in eleven minutes before the user gave up (2026-12-09). A chunk
+				# that delivered bytes exists, so a cut part-way is the link, not the end of the bundle: wait for
+				# the peer and fetch the same chunk again, up to three tries, then move on to the NEXT chunk (the
+				# file-by-file pass below fetches whatever this one did not deliver). Nothing at all (a 404 past the
+				# last chunk, or a peer that is gone) still ends the bundle stage, as before. A whole re-fetch, never
+				# wget -c: a server that ignored Range would splice two copies into one archive.
+				[ -s "$BT" ] && kpart=1
+				dbg "pull: bundle $k try $ktry failed (wget $hrc, $(file_bytes "$BT") bytes kept of the download)"
+				rm -f "$BT"; PART_KB=0
+				[ "$kpart" = 1 ] || break
+				if [ "$ktry" -ge 3 ]; then
+					dbg "pull: bundle $k given up after $ktry tries, its files come one by one"
+					k=$((k+1)); ktry=0; [ "$k" -le 64 ] || break
+				fi
+				kw=0; while [ "$kw" -lt 60 ] && ! ping -c1 -W2 "$PEER_IP" >/dev/null 2>&1; do
+					stopped && { stop_ui; dbg "pull: stopped by user during bundle $k"; return 2; }
+					sleep 1; kw=$((kw+3)); done
+				[ "$kw" = 0 ] && sleep 2   # the peer answers ping: still give its server a moment before the next try
+				stopped && { stop_ui; dbg "pull: stopped by user during bundle $k"; return 2; }
+				prog "$3"; continue
+			fi
 			smsg "$3
 
 $(fmt_kb "$((DONE_KB + PART_KB))") of $(fmt_kb "$TOT_KB"), $DONE_N of $TOT_N
@@ -869,7 +953,7 @@ unpacking"   # the bar stands still while tar runs: say so
 			mkdir -p "$STAGE" 2>/dev/null; tar -xf "$BT" -C "$STAGE" 2>/dev/null
 			PULL_BUNDLED=1; dbg "pull: bundle $k $(file_bytes "$BT") bytes extracted"
 			DONE_KB=$((DONE_KB + $(file_bytes "$BT") / 1024)); PART_KB=0; prog "$3"
-			rm -f "$BT"; k=$((k+1)); [ "$k" -le 64 ] || break
+			rm -f "$BT"; k=$((k+1)); ktry=0; [ "$k" -le 64 ] || break
 		done
 		rm -f "$BT"
 	fi
@@ -1708,7 +1792,11 @@ done)
 		rm -f "$RES_BK" "$RES_PLAN"        # the apply finished, so there is nothing to resume
 		rm -rf "$STAGE"; mkdir -p "$STAGE" # staged copies are applied; free the card
 	fi
-	dbg "done got=$GOT complete=$OKDONE"
+	# complete= is THIS device's own apply journal only. A joiner that sent nothing back applies nothing, so it
+	# read complete=1 while the host had stopped its pull at 69/908 (Brick with the RG35XX H, 2026-12-09);
+	# both= says whether the OTHER side finished too (its Done counts arrived), which is what "synced" means.
+	case "$DONE_TEXT" in "Synced!"*|"") DBOTH=1 ;; *) DBOTH=0 ;; esac
+	dbg "done got=$GOT complete=$OKDONE both=$DBOTH"
 	# remembered for the next run: the partner and time (the entry line) and our role, so a host skips the
 	# opening scan next time and a repeat pairing is up in seconds (Dan, 2026-09-23)
 	# only a sync BOTH sides finished (the Done text starts "Synced!"; a lost or stopped host leaves "Stopped."),
