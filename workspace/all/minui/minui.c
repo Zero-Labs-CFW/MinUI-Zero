@@ -1388,13 +1388,14 @@ static void Picker_pixelAspect(const char* path, int* xp, int* yp) { // minarch'
 }
 #define PICKER_MAX_FRAME 4096
 static int Picker_aspectWidth(const char* path, int cw, int ch) { // the frame's display width in rows of ch; 0 if it cannot be shown
-	// minarch records the core's aspect in the BMP header. A preview without it that is at least twice as
-	// wide as it is tall (PS1 512x240, 640x240) is a double-width mode, which PS1 shows at 4:3.
+	// minarch records the core's aspect in the BMP header. A preview saved before it did is guessed: a frame
+	// 256 or more wide is a TV console (NES/SNES 256x224, Genesis 320x224, PS1 512x240) shown at 4:3, and a
+	// narrower one is a handheld (GB, GBA, Game Gear, NGP, PICO-8) whose pixels are square.
 	if (cw<=0 || ch<=0 || cw>PICKER_MAX_FRAME || ch>PICKER_MAX_FRAME) return 0;
 	int xp = 0, yp = 0, aw;
 	Picker_pixelAspect(path, &xp, &yp);
 	if (xp>0 && yp>0 && xp<=(int64_t)yp*4 && yp<=(int64_t)xp*4) aw = (int)((int64_t)cw * yp / xp);
-	else aw = cw >= ch*2 ? ch * 4 / 3 : cw;
+	else aw = cw >= 256 ? ch * 4 / 3 : cw;
 	// Only rounding error snaps to square (or double-width) pixels so the frame can scale by a whole number.
 	// Every real shape is kept, as the game shows it: NES 8:7 is 14% off square, and drawing it square made
 	// the preview visibly narrower than the same frame in the in-game Load.
